@@ -92,9 +92,11 @@
               </button>
               <div id="export-dropdown" class="dropdown-menu hidden">
                 <button class="dropdown-item" data-export="quick-txt">В папку сохранения (.txt)</button>
+                <button class="dropdown-item" data-export="quick-txt-ts">В папку сохранения с таймкодами (.txt)</button>
                 <button class="dropdown-item" data-export="quick-srt">В папку сохранения (.srt)</button>
                 <div class="dropdown-divider"></div>
                 <button class="dropdown-item" data-export="txt">Сохранить как TXT...</button>
+                <button class="dropdown-item" data-export="txt-ts">Сохранить как TXT с таймкодами...</button>
                 <button class="dropdown-item" data-export="md">Сохранить как Markdown...</button>
                 <button class="dropdown-item" data-export="srt">Сохранить как субтитры SRT...</button>
               </div>
@@ -405,12 +407,13 @@
               <div class="path-picker">
                 <input id="input-save-dir" class="text-input" type="text" readonly />
                 <button id="btn-pick-save-dir" class="btn btn-secondary">Выбрать</button>
+                <button id="btn-reset-save-dir" class="btn btn-ghost" title="Использовать папку transcripts внутри проекта">По умолчанию</button>
                 <button id="btn-open-save-dir" class="btn btn-ghost">Открыть</button>
               </div>
             </div>
 
             <div class="setting-block">
-              <h3>Автосохранение в файл</h3>
+              <h3>Автосохранение и формат</h3>
               <div class="setting-row">
                 <div class="setting-label-col">
                   <label for="toggle-auto-save">Автоматически создавать файл</label>
@@ -418,6 +421,17 @@
                 </div>
                 <label class="switch">
                   <input id="toggle-auto-save" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <label for="toggle-save-timestamps">Сохранять таймкоды фраз</label>
+                  <span class="setting-desc">Добавляет [00:00 - 00:05] перед каждой фразой в файлах TXT и при автосохранении</span>
+                </div>
+                <label class="switch">
+                  <input id="toggle-save-timestamps" type="checkbox" />
                   <span class="slider"></span>
                 </label>
               </div>

@@ -19,8 +19,10 @@ HISTORY_FILE = DATA_DIR / "history.json"
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "save_dir": str(DEFAULT_TRANSCRIPTS_DIR),
+    "save_dir_custom": False,
     "auto_save": False,
     "auto_save_format": "txt",  # txt | md | srt
+    "save_timestamps": False,
     "model": "large-v3-turbo",
     "language": "auto",  # auto | ru | en
     "device": "auto",  # auto | cuda | cpu
@@ -58,20 +60,62 @@ def ensure_directories() -> None:
 def load_settings() -> dict[str, Any]:
     ensure_directories()
     settings = dict(DEFAULT_SETTINGS)
+    stored: dict[str, Any] = {}
+    migrated = False
     if SETTINGS_FILE.exists():
         try:
-            stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            if isinstance(stored, dict):
+            loaded = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                stored = loaded
                 settings.update(stored)
         except Exception:
             pass
+
+    # Keep save_dir pointing to current project's transcripts folder unless user explicitly chose a custom one
+    raw_save_dir = str(settings.get("save_dir") or "").strip()
+    has_custom_flag = "save_dir_custom" in stored
+    if has_custom_flag:
+        is_custom = bool(stored.get("save_dir_custom"))
+    else:
+        # Legacy settings.json: paths ending in \transcripts were auto-defaulted, not custom
+        is_custom = bool(raw_save_dir) and Path(raw_save_dir).name.lower() != "transcripts"
+
+    default_dir_resolved = DEFAULT_TRANSCRIPTS_DIR.resolve()
+
+    if not raw_save_dir or not is_custom:
+        if raw_save_dir != str(DEFAULT_TRANSCRIPTS_DIR) or not has_custom_flag:
+            migrated = True
+        settings["save_dir"] = str(DEFAULT_TRANSCRIPTS_DIR)
+        settings["save_dir_custom"] = False
+    else:
+        settings["save_dir_custom"] = True
+        try:
+            chosen = Path(raw_save_dir)
+            if chosen.name.lower() == "transcripts" and chosen.parent.resolve() != BASE_DIR.resolve():
+                if not (chosen.parent / "app").is_dir():
+                    settings["save_dir"] = str(DEFAULT_TRANSCRIPTS_DIR)
+                    settings["save_dir_custom"] = False
+                    migrated = True
+        except Exception:
+            settings["save_dir"] = str(DEFAULT_TRANSCRIPTS_DIR)
+            settings["save_dir_custom"] = False
+            migrated = True
+
     # Ensure save_dir exists
     save_dir = Path(settings.get("save_dir") or DEFAULT_TRANSCRIPTS_DIR)
     try:
         save_dir.mkdir(parents=True, exist_ok=True)
     except Exception:
         settings["save_dir"] = str(DEFAULT_TRANSCRIPTS_DIR)
-        DEFAULT_TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+        settings["save_dir_custom"] = False
+        default_dir_resolved.mkdir(parents=True, exist_ok=True)
+        migrated = True
+
+    if migrated and SETTINGS_FILE.exists():
+        try:
+            _write_json_atomic(SETTINGS_FILE, settings)
+        except Exception:
+            pass
     return settings
 
 
@@ -170,7 +214,9 @@ def format_transcript_with_speakers(
     return "\n\n".join(f"{name}: {' '.join(parts)}" for name, parts in turns).strip()
 
 
-def build_export_content(item: dict[str, Any], fmt: str) -> str:
+def build_export_content(
+    item: dict[str, Any], fmt: str, *, include_timestamps: bool = False
+) -> str:
     fmt = fmt.lower().lstrip(".")
     text = (item.get("text") or "").strip()
     segments = item.get("segments") or []
@@ -209,17 +255,36 @@ def build_export_content(item: dict[str, Any], fmt: str) -> str:
         if segments:
             parts.extend(["", "## Таймкоды", ""])
             for seg in segments:
-                ts = format_timestamp_short(float(seg.get("start", 0.0)))
+                ts_start = format_timestamp_short(float(seg.get("start", 0.0)))
+                ts_end = format_timestamp_short(float(seg.get("end", 0.0)))
                 spk_id = seg.get("speaker")
                 spk_prefix = (
                     f"**{speakers[spk_id]}:** "
                     if (show_spk and spk_id and spk_id in speakers)
                     else ""
                 )
-                parts.append(f"- **[{ts}]** {spk_prefix}{(seg.get('text') or '').strip()}")
+                parts.append(
+                    f"- **[{ts_start} - {ts_end}]** {spk_prefix}{(seg.get('text') or '').strip()}"
+                )
         return "\n".join(parts) + "\n"
 
-    # Default: txt
+    # Default: txt (optionally with inline phrase timestamps)
+    if include_timestamps and segments:
+        ts_lines: list[str] = []
+        for seg in segments:
+            seg_text = (seg.get("text") or "").strip()
+            if not seg_text:
+                continue
+            ts_start = format_timestamp_short(float(seg.get("start", 0.0)))
+            ts_end = format_timestamp_short(float(seg.get("end", 0.0)))
+            spk_id = seg.get("speaker")
+            if show_spk and spk_id and spk_id in speakers:
+                ts_lines.append(f"[{ts_start} - {ts_end}] {speakers[spk_id]}: {seg_text}")
+            else:
+                ts_lines.append(f"[{ts_start} - {ts_end}] {seg_text}")
+        if ts_lines:
+            return "\n".join(ts_lines) + "\n"
+
     return text + "\n"
 
 

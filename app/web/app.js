@@ -994,6 +994,7 @@
 
     $("input-save-dir").value = s.save_dir || "";
     $("toggle-auto-save").checked = Boolean(s.auto_save);
+    $("toggle-save-timestamps").checked = Boolean(s.save_timestamps);
     $("select-auto-format").value = s.auto_save_format || "txt";
 
     $("select-language").value = s.language || "auto";
@@ -1363,15 +1364,19 @@
         const kind = btn.getAttribute("data-export");
         let res;
         if (kind.startsWith("quick-")) {
-          const fmt = kind.replace("quick-", "");
-          res = await window.pywebview.api.save_to_default_folder(state.activeItemId, fmt);
+          const raw = kind.replace("quick-", "");
+          const forceTs = raw.endsWith("-ts") ? true : null;
+          const fmt = raw.replace("-ts", "");
+          res = await window.pywebview.api.save_to_default_folder(state.activeItemId, fmt, forceTs);
           if (res.ok && res.item) {
             const idx = state.history.findIndex((i) => i.id === state.activeItemId);
             if (idx >= 0) state.history[idx] = res.item;
             $("save-status").textContent = `Сохранено: ${res.path}`;
           }
         } else {
-          res = await window.pywebview.api.export_transcript(state.activeItemId, kind);
+          const forceTs = kind.endsWith("-ts") ? true : null;
+          const fmt = kind.replace("-ts", "");
+          res = await window.pywebview.api.export_transcript(state.activeItemId, fmt, forceTs);
         }
         if (res && res.ok) {
           showToast(`Файл сохранён`, "success");
@@ -1598,8 +1603,17 @@
         showToast("Папка сохранения обновлена", "success");
       }
     });
+    $("btn-reset-save-dir").addEventListener("click", async () => {
+      const res = await window.pywebview.api.reset_save_dir();
+      if (res && res.ok) {
+        state.settings = res.settings;
+        $("input-save-dir").value = res.save_dir;
+        showToast("Выбрана папка проекта по умолчанию", "success");
+      }
+    });
     $("btn-open-save-dir").addEventListener("click", () => window.pywebview.api.open_folder("save_dir"));
     $("toggle-auto-save").addEventListener("change", (e) => patchSettings({ auto_save: e.target.checked }));
+    $("toggle-save-timestamps").addEventListener("change", (e) => patchSettings({ save_timestamps: e.target.checked }));
     $("select-auto-format").addEventListener("change", (e) => patchSettings({ auto_save_format: e.target.value }));
 
     // Engine & Audio controls

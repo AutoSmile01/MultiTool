@@ -345,12 +345,27 @@ class TranscriberAPI:
         if not result:
             return {"ok": False, "cancelled": True}
         chosen = result[0] if isinstance(result, (list, tuple)) else str(result)
-        Path(chosen).mkdir(parents=True, exist_ok=True)
+        chosen_path = Path(chosen)
+        chosen_path.mkdir(parents=True, exist_ok=True)
+        is_default = chosen_path.resolve() == DEFAULT_TRANSCRIPTS_DIR.resolve()
         with self._state_lock:
-            self._settings = save_settings({**self._settings, "save_dir": chosen})
+            self._settings = save_settings(
+                {**self._settings, "save_dir": chosen, "save_dir_custom": not is_default}
+            )
             snapshot = dict(self._settings)
         self._emit("settings_updated", {"settings": snapshot}, target="all")
         return {"ok": True, "save_dir": chosen, "settings": snapshot}
+
+    def reset_save_dir(self) -> dict[str, Any]:
+        DEFAULT_TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+        default_str = str(DEFAULT_TRANSCRIPTS_DIR)
+        with self._state_lock:
+            self._settings = save_settings(
+                {**self._settings, "save_dir": default_str, "save_dir_custom": False}
+            )
+            snapshot = dict(self._settings)
+        self._emit("settings_updated", {"settings": snapshot}, target="all")
+        return {"ok": True, "save_dir": default_str, "settings": snapshot}
 
     def open_folder(self, which: str) -> dict[str, Any]:
         ensure_directories()
@@ -798,8 +813,12 @@ class TranscriberAPI:
                             if saved_path and Path(saved_path).exists():
                                 try:
                                     ext = Path(saved_path).suffix.lstrip(".") or "txt"
+                                    use_ts = bool(existing.get("saved_include_timestamps", False))
                                     Path(saved_path).write_text(
-                                        build_export_content(existing, ext), encoding="utf-8"
+                                        build_export_content(
+                                            existing, ext, include_timestamps=use_ts
+                                        ),
+                                        encoding="utf-8",
                                     )
                                 except Exception:
                                     pass
@@ -826,13 +845,16 @@ class TranscriberAPI:
                     }
 
                     if settings_snapshot.get("auto_save", False) and item["text"]:
+                        use_ts = bool(settings_snapshot.get("save_timestamps", False))
                         saved = self._write_item_to_save_dir(
                             item,
                             str(settings_snapshot.get("auto_save_format", "txt")),
                             str(settings_snapshot.get("save_dir", "")),
+                            include_timestamps=use_ts,
                         )
                         if saved:
                             item["saved_path"] = str(saved)
+                            item["saved_include_timestamps"] = use_ts
 
                     with self._state_lock:
                         self._history.insert(0, item)
@@ -856,7 +878,12 @@ class TranscriberAPI:
         return {"ok": True}
 
     def _write_item_to_save_dir(
-        self, item: dict[str, Any], fmt: str, save_dir_str: str
+        self,
+        item: dict[str, Any],
+        fmt: str,
+        save_dir_str: str,
+        *,
+        include_timestamps: bool = False,
     ) -> Path | None:
         try:
             save_dir = Path(save_dir_str.strip()) if save_dir_str and save_dir_str.strip() else DEFAULT_TRANSCRIPTS_DIR
@@ -865,7 +892,7 @@ class TranscriberAPI:
             stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             base = sanitize_filename(item.get("title") or "transcript")
             out_path = save_dir / f"{stamp}_{base}.{fmt}"
-            content = build_export_content(item, fmt)
+            content = build_export_content(item, fmt, include_timestamps=include_timestamps)
             out_path.write_text(content, encoding="utf-8")
             return out_path
         except Exception:
@@ -891,8 +918,12 @@ class TranscriberAPI:
                     if saved_path and Path(saved_path).exists():
                         try:
                             ext = Path(saved_path).suffix.lstrip(".") or "txt"
+                            use_ts = bool(item.get("saved_include_timestamps", False))
                             Path(saved_path).write_text(
-                                build_export_content(item, ext), encoding="utf-8"
+                                build_export_content(
+                                    item, ext, include_timestamps=use_ts
+                                ),
+                                encoding="utf-8",
                             )
                         except Exception:
                             pass
@@ -953,8 +984,10 @@ class TranscriberAPI:
             if saved_path and Path(saved_path).exists():
                 try:
                     ext = Path(saved_path).suffix.lstrip(".") or "txt"
+                    use_ts = bool(item.get("saved_include_timestamps", False))
                     Path(saved_path).write_text(
-                        build_export_content(item, ext), encoding="utf-8"
+                        build_export_content(item, ext, include_timestamps=use_ts),
+                        encoding="utf-8",
                     )
                 except Exception:
                     pass
@@ -981,30 +1014,47 @@ class TranscriberAPI:
             self._emit("history_updated", {"history": history_snapshot}, target="settings")
         return {"ok": True, "history": history_snapshot}
 
-    def save_to_default_folder(self, item_id: str, fmt: str = "txt") -> dict[str, Any]:
+    def save_to_default_folder(
+        self,
+        item_id: str,
+        fmt: str = "txt",
+        include_timestamps: bool | None = None,
+    ) -> dict[str, Any]:
         with self._state_lock:
             item = next((i for i in self._history if i.get("id") == item_id), None)
             save_dir_str = str(self._settings.get("save_dir", ""))
+            default_ts = bool(self._settings.get("save_timestamps", False))
         if not item:
             return {"ok": False, "error": "Запись не найдена"}
-        out = self._write_item_to_save_dir(item, fmt, save_dir_str)
+        use_ts = default_ts if include_timestamps is None else bool(include_timestamps)
+        out = self._write_item_to_save_dir(
+            item, fmt, save_dir_str, include_timestamps=use_ts
+        )
         if not out:
             return {"ok": False, "error": "Не удалось сохранить файл"}
         with self._state_lock:
             item["saved_path"] = str(out)
+            item["saved_include_timestamps"] = use_ts
             save_history(self._history)
         return {"ok": True, "path": str(out), "item": item}
 
-    def export_transcript(self, item_id: str, fmt: str = "txt") -> dict[str, Any]:
+    def export_transcript(
+        self,
+        item_id: str,
+        fmt: str = "txt",
+        include_timestamps: bool | None = None,
+    ) -> dict[str, Any]:
         if self._window is None:
             return {"ok": False}
         with self._state_lock:
             item = next((i for i in self._history if i.get("id") == item_id), None)
             save_dir_str = str(self._settings.get("save_dir") or DEFAULT_TRANSCRIPTS_DIR)
+            default_ts = bool(self._settings.get("save_timestamps", False))
         if not item:
             return {"ok": False, "error": "Запись не найдена"}
 
         fmt = fmt.lower().lstrip(".")
+        use_ts = default_ts if include_timestamps is None else bool(include_timestamps)
         default_name = f"{sanitize_filename(item.get('title') or 'transcript')}.{fmt}"
         filter_label = {
             "txt": "Текстовый файл (*.txt)",
@@ -1027,7 +1077,10 @@ class TranscriberAPI:
         if not out_path.suffix:
             out_path = out_path.with_suffix(f".{fmt}")
         try:
-            out_path.write_text(build_export_content(item, fmt), encoding="utf-8")
+            out_path.write_text(
+                build_export_content(item, fmt, include_timestamps=use_ts),
+                encoding="utf-8",
+            )
             return {"ok": True, "path": str(out_path)}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
