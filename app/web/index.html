@@ -540,6 +540,23 @@
                   <option value="6">6 человек</option>
                 </select>
               </div>
+
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <label for="range-diarization-sensitivity">Точность голоса (чувствительность)</label>
+                  <span class="setting-desc">Насколько сильно может меняться голос одного человека (режим «Авто»)</span>
+                </div>
+                <div id="wrap-diarization-sensitivity" class="range-col">
+                  <div class="range-wrap">
+                    <input id="range-diarization-sensitivity" type="range" min="0" max="100" step="5" value="50" />
+                    <span id="val-diarization-sensitivity" class="range-val">50%</span>
+                  </div>
+                  <div class="range-hints">
+                    <span>Мягче (один голос)</span>
+                    <span>Строже</span>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="setting-block">

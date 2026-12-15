@@ -1560,6 +1560,29 @@ body.settings-only .modal-header {
   cursor: pointer;
 }
 
+.range-wrap input[type="range"]:disabled {
+  cursor: not-allowed;
+}
+
+.range-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: opacity 0.14s ease;
+}
+
+.range-col.disabled {
+  opacity: 0.45;
+}
+
+.range-hints {
+  display: flex;
+  justify-content: space-between;
+  width: 150px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 .range-val {
   min-width: 48px;
   text-align: right;

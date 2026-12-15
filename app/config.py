@@ -30,6 +30,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "vad_filter": True,
     "diarization_enabled": True,
     "diarization_speakers": 0,  # 0 = auto, 1 = monologue, 2..6 = fixed count
+    "diarization_sensitivity": 50,  # 0 (lenient/same speaker varies more) .. 100 (strict)
     "realtime_enabled": True,
     "mic_device": None,  # None = system default
     "theme": "deep-slate",

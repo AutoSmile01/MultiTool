@@ -9,7 +9,7 @@ SAMPLE_RATE = 16000
 WESPEAKER_REPO = "Wespeaker/wespeaker-voxceleb-resnet34-LM"
 WESPEAKER_FILE = "voxceleb_resnet34_LM.onnx"
 
-# Tuned for WeSpeaker ResNet34-LM on real human speech:
+# Tuned for WeSpeaker ResNet34-LM on real human speech (at sensitivity = 50%):
 # - Same real speaker across varied intonation/volume typically scores 0.45..0.82
 # - Different real speakers typically score -0.05..0.34
 DEFAULT_NEURAL_SIM_THRESHOLD = 0.46
@@ -17,6 +17,27 @@ NEURAL_CENTROID_MERGE_THRESHOLD = 0.50
 DEFAULT_FALLBACK_SIM_THRESHOLD = 0.84
 FALLBACK_CENTROID_MERGE_THRESHOLD = 0.86
 MAX_AUTO_SPEAKERS = 8
+
+
+def resolve_diarization_thresholds(
+    sensitivity: int = 50, *, is_neural: bool = True
+) -> tuple[float, float, float]:
+    """Map user sensitivity slider (0..100) to (sim_threshold, centroid_merge_threshold, phantom_merge_sim).
+
+    Lower sensitivity (0) allows a single speaker's voice to vary widely without splitting;
+    higher sensitivity (100) separates even closely similar voices.
+    """
+    t = max(0.0, min(100.0, float(sensitivity))) / 100.0
+    if is_neural:
+        sim_threshold = round(0.26 + 0.40 * t, 4)  # 0.26 .. 0.46 (at 50%) .. 0.66
+        centroid_merge = round(sim_threshold + 0.04, 4)
+        phantom_merge = round(max(0.15, sim_threshold - 0.18), 4)
+        return sim_threshold, centroid_merge, phantom_merge
+
+    sim_threshold = round(0.74 + 0.20 * t, 4)  # 0.74 .. 0.84 (at 50%) .. 0.94
+    centroid_merge = round(min(0.98, sim_threshold + 0.02), 4)
+    phantom_merge = round(max(0.50, sim_threshold - 0.15), 4)
+    return sim_threshold, centroid_merge, phantom_merge
 
 _FRAME_LEN = int(round(SAMPLE_RATE * 0.025))  # 400 samples (25 ms)
 _FRAME_SHIFT = int(round(SAMPLE_RATE * 0.010))  # 160 samples (10 ms)
@@ -231,6 +252,7 @@ def _agglomerative_cosine_cluster(
     num_speakers: int = 0,
     sim_threshold: float = DEFAULT_NEURAL_SIM_THRESHOLD,
     centroid_merge_threshold: float = NEURAL_CENTROID_MERGE_THRESHOLD,
+    phantom_merge_sim: float = 0.28,
     max_speakers: int = MAX_AUTO_SPEAKERS,
 ) -> list[int]:
     """Duration-weighted agglomerative cosine clustering with centroid consolidation."""
@@ -309,7 +331,7 @@ def _agglomerative_cosine_cluster(
                         other_idxs,
                         key=lambda j: float(centroids[smallest_idx] @ centroids[j]),
                     )
-                    if float(centroids[smallest_idx] @ centroids[best_other]) >= 0.28:
+                    if float(centroids[smallest_idx] @ centroids[best_other]) >= phantom_merge_sim:
                         clusters[best_other].extend(sm_members)
                         clusters.pop(smallest_idx)
                         merged = True
@@ -404,6 +426,7 @@ class SpeakerDiarizer:
         segments: list[dict[str, Any]],
         *,
         num_speakers: int = 0,
+        sensitivity: int = 50,
         on_status: Callable[[str], None] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, str]]:
         """Assign speaker IDs ('speaker_1', 'speaker_2', ...) to segments.
@@ -423,15 +446,8 @@ class SpeakerDiarizer:
         if on_status:
             on_status("Определение собеседников...")
 
-        sim_threshold = (
-            DEFAULT_NEURAL_SIM_THRESHOLD
-            if session is not None
-            else DEFAULT_FALLBACK_SIM_THRESHOLD
-        )
-        centroid_merge_threshold = (
-            NEURAL_CENTROID_MERGE_THRESHOLD
-            if session is not None
-            else FALLBACK_CENTROID_MERGE_THRESHOLD
+        sim_threshold, centroid_merge_threshold, phantom_merge_sim = (
+            resolve_diarization_thresholds(sensitivity, is_neural=session is not None)
         )
 
         # Compute embeddings and active speech durations for segments
@@ -484,6 +500,7 @@ class SpeakerDiarizer:
                 num_speakers=num_speakers,
                 sim_threshold=sim_threshold,
                 centroid_merge_threshold=centroid_merge_threshold,
+                phantom_merge_sim=phantom_merge_sim,
             )
             cluster_members: dict[int, list[int]] = {}
             for seg_i, cid in zip(anchor_indices, cluster_ids):

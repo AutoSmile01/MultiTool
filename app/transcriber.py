@@ -282,6 +282,7 @@ class WhisperEngine:
         vad_filter: bool = True,
         diarization_enabled: bool = False,
         diarization_speakers: int = 0,
+        diarization_sensitivity: int = 50,
         initial_prompt: str = "",
         hotwords: str = "",
         on_status: Callable[[str], None] | None = None,
@@ -404,6 +405,7 @@ class WhisperEngine:
                 audio_array,
                 segments,
                 num_speakers=int(diarization_speakers or 0),
+                sensitivity=int(diarization_sensitivity),
                 on_status=on_status,
             )
             full_text = format_transcript_with_speakers(segments, speakers)

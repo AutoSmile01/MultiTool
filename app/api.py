@@ -706,6 +706,7 @@ class TranscriberAPI:
                     vad_filter=bool(settings_snapshot.get("vad_filter", True)),
                     diarization_enabled=bool(settings_snapshot.get("diarization_enabled", True)),
                     diarization_speakers=int(settings_snapshot.get("diarization_speakers", 0) or 0),
+                    diarization_sensitivity=int(settings_snapshot.get("diarization_sensitivity", 50)),
                     initial_prompt=str(settings_snapshot.get("initial_prompt") or ""),
                     hotwords=self._build_hotwords(settings_snapshot),
                     on_status=lambda msg: self._emit(

@@ -1004,9 +1004,16 @@
     $("toggle-realtime").checked = s.realtime_enabled !== false;
     $("toggle-vad").checked = Boolean(s.vad_filter);
     const diarOn = s.diarization_enabled !== false;
+    const diarSpk = Number(s.diarization_speakers ?? 0) || 0;
+    const diarSens = Math.min(100, Math.max(0, Number(s.diarization_sensitivity ?? 50)));
     $("toggle-diarization").checked = diarOn;
-    $("select-diarization-speakers").value = String(s.diarization_speakers ?? 0);
+    $("select-diarization-speakers").value = String(diarSpk);
     $("select-diarization-speakers").disabled = !diarOn;
+    $("range-diarization-sensitivity").value = diarSens;
+    $("val-diarization-sensitivity").textContent = `${diarSens}%`;
+    const sensDisabled = !diarOn || diarSpk > 0;
+    $("range-diarization-sensitivity").disabled = sensDisabled;
+    $("wrap-diarization-sensitivity").classList.toggle("disabled", sensDisabled);
 
     $("toggle-hotkey").checked = Boolean(s.hotkey_enabled);
     $("input-hotkey").value = s.hotkey_combo || "ctrl+alt+r";
@@ -1608,11 +1615,27 @@
     $("toggle-vad").addEventListener("change", (e) => patchSettings({ vad_filter: e.target.checked }));
     $("toggle-diarization").addEventListener("change", (e) => {
       const enabled = e.target.checked;
+      const spkCount = Number($("select-diarization-speakers").value) || 0;
       $("select-diarization-speakers").disabled = !enabled;
+      const sensDisabled = !enabled || spkCount > 0;
+      $("range-diarization-sensitivity").disabled = sensDisabled;
+      $("wrap-diarization-sensitivity").classList.toggle("disabled", sensDisabled);
       patchSettings({ diarization_enabled: enabled });
     });
     $("select-diarization-speakers").addEventListener("change", (e) => {
-      patchSettings({ diarization_speakers: Number(e.target.value) || 0 });
+      const spkCount = Number(e.target.value) || 0;
+      const sensDisabled = !$("toggle-diarization").checked || spkCount > 0;
+      $("range-diarization-sensitivity").disabled = sensDisabled;
+      $("wrap-diarization-sensitivity").classList.toggle("disabled", sensDisabled);
+      patchSettings({ diarization_speakers: spkCount });
+    });
+    $("range-diarization-sensitivity").addEventListener("input", (e) => {
+      const val = Number(e.target.value);
+      $("val-diarization-sensitivity").textContent = `${val}%`;
+      state.settings.diarization_sensitivity = val;
+    });
+    $("range-diarization-sensitivity").addEventListener("change", (e) => {
+      patchSettings({ diarization_sensitivity: Number(e.target.value) });
     });
 
     $("btn-refresh-mics").addEventListener("click", async () => {
