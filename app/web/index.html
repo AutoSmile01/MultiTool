@@ -474,6 +474,26 @@
 
               <div class="setting-row">
                 <div class="setting-label-col">
+                  <label for="select-beam-size">Точность распознавания</label>
+                  <span class="setting-desc">Выше значение — точнее распознавание сложных слов и речи</span>
+                </div>
+                <select id="select-beam-size" class="select-input">
+                  <option value="2">Быстрая (beam 2)</option>
+                  <option value="5">Сбалансированная (beam 5)</option>
+                  <option value="8">Максимальная (beam 8)</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <label for="input-initial-prompt">Словарь / контекст речи</label>
+                  <span class="setting-desc">Имена, термины или тема разговора для более точного распознавания</span>
+                </div>
+                <input id="input-initial-prompt" class="text-input" type="text" placeholder="Например: Имена, термины, бренд..." />
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-label-col">
                   <label for="toggle-realtime">Расшифровка в реальном времени</label>
                   <span class="setting-desc">Вывод текста в процессе записи</span>
                 </div>
@@ -512,6 +532,7 @@
                 </div>
                 <select id="select-diarization-speakers" class="select-input">
                   <option value="0">Автоопределение</option>
+                  <option value="1">1 человек (монолог)</option>
                   <option value="2">2 человека</option>
                   <option value="3">3 человека</option>
                   <option value="4">4 человека</option>

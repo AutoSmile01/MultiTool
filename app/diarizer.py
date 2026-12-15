@@ -9,10 +9,13 @@ SAMPLE_RATE = 16000
 WESPEAKER_REPO = "Wespeaker/wespeaker-voxceleb-resnet34-LM"
 WESPEAKER_FILE = "voxceleb_resnet34_LM.onnx"
 
-# Average-linkage cosine similarity threshold for WeSpeaker ResNet34-LM
-# Same speaker utterances typically score 0.60..0.88; different speakers score -0.05..0.48.
-DEFAULT_NEURAL_SIM_THRESHOLD = 0.52
+# Tuned for WeSpeaker ResNet34-LM on real human speech:
+# - Same real speaker across varied intonation/volume typically scores 0.45..0.82
+# - Different real speakers typically score -0.05..0.34
+DEFAULT_NEURAL_SIM_THRESHOLD = 0.46
+NEURAL_CENTROID_MERGE_THRESHOLD = 0.50
 DEFAULT_FALLBACK_SIM_THRESHOLD = 0.84
+FALLBACK_CENTROID_MERGE_THRESHOLD = 0.86
 MAX_AUTO_SPEAKERS = 8
 
 _FRAME_LEN = int(round(SAMPLE_RATE * 0.025))  # 400 samples (25 ms)
@@ -77,25 +80,45 @@ def compute_kaldi_fbank(audio_16k: np.ndarray) -> np.ndarray:
     return feats
 
 
-def _trim_silence(chunk: np.ndarray) -> np.ndarray:
-    """Trim leading/trailing near-silence frames to keep embeddings focused on speech."""
-    if chunk.size < int(0.5 * SAMPLE_RATE):
-        return chunk
+def _extract_active_speech(chunk: np.ndarray) -> tuple[np.ndarray, float]:
+    """Keep active speech frames (stripping leading, trailing, and long internal pauses)."""
+    if chunk.size == 0:
+        return chunk, 0.0
     win = 320  # 20 ms
     n = chunk.size // win
-    if n < 10:
-        return chunk
-    rms = np.sqrt(np.mean(chunk[: n * win].reshape(n, win) ** 2, axis=1))
+    if n < 6:
+        return chunk, chunk.size / SAMPLE_RATE
+
+    blocks = chunk[: n * win].reshape(n, win)
+    rms = np.sqrt(np.mean(blocks * blocks, axis=1))
     peak = float(rms.max())
     if peak <= 1e-5:
-        return chunk
-    active = np.where(rms >= peak * 0.08)[0]
-    if active.size == 0:
-        return chunk
-    i0 = max(0, int(active[0]) - 2) * win
-    i1 = min(chunk.size, (int(active[-1]) + 3) * win)
-    trimmed = chunk[i0:i1]
-    return trimmed if trimmed.size >= int(0.4 * SAMPLE_RATE) else chunk
+        return chunk, 0.0
+
+    # Dilate active mask by ±2 frames (40 ms) to keep natural speech transitions
+    mask = rms >= peak * 0.08
+    if not np.any(mask):
+        return chunk, 0.0
+    padded = np.pad(mask, (2, 2), mode="constant", constant_values=False)
+    dilated = (
+        padded[0:n]
+        | padded[1 : n + 1]
+        | padded[2 : n + 2]
+        | padded[3 : n + 3]
+        | padded[4 : n + 4]
+    )
+    active = blocks[dilated].reshape(-1)
+    active_dur = active.size / SAMPLE_RATE
+    if active.size < int(0.35 * SAMPLE_RATE):
+        return chunk, active_dur
+
+    # Normalize RMS so quiet and loud utterances from the same speaker match cleanly
+    active = active - float(active.mean())
+    active_rms = float(np.sqrt(np.mean(active * active)))
+    if active_rms > 1e-5:
+        gain = min(8.0, 0.1 / active_rms)
+        active = np.clip(active * gain, -0.98, 0.98)
+    return active.astype(np.float32, copy=False), active_dur
 
 
 def _fallback_acoustic_embedding(audio_16k: np.ndarray) -> np.ndarray:
@@ -152,8 +175,8 @@ def split_segment_by_words(
 
             should_split = (
                 gap >= 0.45
-                or (ends_sentence and gap >= 0.20 and cur_dur >= 0.45)
-                or (ends_sentence and cur_dur >= 5.0)
+                or (ends_sentence and gap >= 0.22 and cur_dur >= 0.55)
+                or (ends_sentence and cur_dur >= 6.0)
             )
             if should_split:
                 joined = "".join(cur_words).strip()
@@ -195,26 +218,34 @@ def split_segment_by_words(
     return chunks
 
 
+def _weighted_centroid(embeddings: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    w = np.maximum(weights, 0.1).astype(np.float32)
+    c = (embeddings * w[:, None]).sum(axis=0)
+    return c / (float(np.linalg.norm(c)) + 1e-8)
+
+
 def _agglomerative_cosine_cluster(
     embeddings: np.ndarray,
+    weights: np.ndarray,
     *,
     num_speakers: int = 0,
     sim_threshold: float = DEFAULT_NEURAL_SIM_THRESHOLD,
+    centroid_merge_threshold: float = NEURAL_CENTROID_MERGE_THRESHOLD,
     max_speakers: int = MAX_AUTO_SPEAKERS,
 ) -> list[int]:
-    """Average-linkage agglomerative clustering on L2-normalized embeddings."""
+    """Duration-weighted agglomerative cosine clustering with centroid consolidation."""
     n = embeddings.shape[0]
     if n == 0:
         return []
     if n == 1:
         return [0]
 
-    sim_matrix = embeddings @ embeddings.T
-    clusters: list[list[int]] = [[i] for i in range(n)]
-
     target_k = max(0, int(num_speakers))
     if target_k == 1:
         return [0] * n
+
+    sim_matrix = embeddings @ embeddings.T
+    clusters: list[list[int]] = [[i] for i in range(n)]
 
     while len(clusters) > 1:
         if target_k > 0 and len(clusters) <= target_k:
@@ -239,22 +270,61 @@ def _agglomerative_cosine_cluster(
         clusters[a].extend(clusters[b])
         clusters.pop(b)
 
+    # In auto mode, merge clusters whose duration-weighted centroids represent the same speaker
+    if target_k == 0 and len(clusters) > 1:
+        while len(clusters) > 1:
+            centroids = [
+                _weighted_centroid(embeddings[c], weights[c]) for c in clusters
+            ]
+            best_csim = -2.0
+            best_pair = (0, 1)
+            for a in range(len(centroids)):
+                for b in range(a + 1, len(centroids)):
+                    csim = float(centroids[a] @ centroids[b])
+                    if csim > best_csim:
+                        best_csim = csim
+                        best_pair = (a, b)
+            if best_csim < centroid_merge_threshold:
+                break
+            a, b = best_pair
+            clusters[a].extend(clusters[b])
+            clusters.pop(b)
+
+        # Guard against phantom single-blip speakers caused by laughter/coughs/intonation spikes
+        total_w = float(weights.sum())
+        if len(clusters) > 1 and total_w > 0:
+            merged = True
+            while merged and len(clusters) > 1:
+                merged = False
+                centroids = [
+                    _weighted_centroid(embeddings[c], weights[c]) for c in clusters
+                ]
+                c_weights = [float(weights[c].sum()) for c in clusters]
+                smallest_idx = int(np.argmin(c_weights))
+                sm_members = clusters[smallest_idx]
+                sm_w = c_weights[smallest_idx]
+                if len(sm_members) == 1 and sm_w < 1.8 and (sm_w / total_w) < 0.15:
+                    other_idxs = [i for i in range(len(clusters)) if i != smallest_idx]
+                    best_other = max(
+                        other_idxs,
+                        key=lambda j: float(centroids[smallest_idx] @ centroids[j]),
+                    )
+                    if float(centroids[smallest_idx] @ centroids[best_other]) >= 0.28:
+                        clusters[best_other].extend(sm_members)
+                        clusters.pop(smallest_idx)
+                        merged = True
+
     labels = [0] * n
     for cid, members in enumerate(clusters):
         for idx in members:
             labels[idx] = cid
 
-    # One centroid refinement pass to clean up boundary assignments
+    # One duration-weighted centroid refinement pass for boundary segments
     if len(clusters) > 1:
-        centroids = []
-        for members in clusters:
-            c = embeddings[members].mean(axis=0)
-            c /= float(np.linalg.norm(c)) + 1e-8
-            centroids.append(c)
+        centroids = [_weighted_centroid(embeddings[c], weights[c]) for c in clusters]
         c_mat = np.stack(centroids, axis=0)
         sims = embeddings @ c_mat.T
         refined = [int(np.argmax(sims[i])) for i in range(n)]
-        # Keep refinement only if no cluster became empty when target_k was forced
         if target_k == 0 or len(set(refined)) == len(clusters):
             labels = refined
 
@@ -300,21 +370,33 @@ class SpeakerDiarizer:
                 self._use_fallback = True
                 return None
 
-    def _extract_embedding(self, chunk: np.ndarray, session: Any | None) -> np.ndarray:
-        trimmed = _trim_silence(chunk)
-        # Cap segment length to 6 seconds for consistent speed & memory
-        max_samples = 6 * SAMPLE_RATE
-        if trimmed.size > max_samples:
-            offset = (trimmed.size - max_samples) // 2
-            trimmed = trimmed[offset : offset + max_samples]
-
+    def _embed_window(self, audio_win: np.ndarray, session: Any | None) -> np.ndarray:
         if session is not None:
-            feats = compute_kaldi_fbank(trimmed)
+            feats = compute_kaldi_fbank(audio_win)
             emb = session.run(["embs"], {"feats": feats[None, :, :]})[0][0]
             emb = emb.astype(np.float32, copy=False)
             return emb / (float(np.linalg.norm(emb)) + 1e-8)
+        return _fallback_acoustic_embedding(audio_win)
 
-        return _fallback_acoustic_embedding(trimmed)
+    def _extract_embedding(
+        self, chunk: np.ndarray, session: Any | None
+    ) -> tuple[np.ndarray, float]:
+        active, active_dur = _extract_active_speech(chunk)
+        win_len = 3 * SAMPLE_RATE  # 3.0 s windows for stable voiceprints
+
+        if active.size <= int(4.5 * SAMPLE_RATE):
+            return self._embed_window(active, session), active_dur
+
+        # Multi-window averaging on long segments for lower-variance speaker voiceprint
+        max_total = 9 * SAMPLE_RATE
+        if active.size > max_total:
+            offset = (active.size - max_total) // 2
+            active = active[offset : offset + max_total]
+
+        starts = np.linspace(0, max(0, active.size - win_len), num=3, dtype=int)
+        embs = [self._embed_window(active[s : s + win_len], session) for s in starts]
+        avg = np.mean(np.stack(embs, axis=0), axis=0).astype(np.float32)
+        return avg / (float(np.linalg.norm(avg)) + 1e-8), active_dur
 
     def diarize(
         self,
@@ -332,6 +414,11 @@ class SpeakerDiarizer:
         if not segments:
             return segments, {}
 
+        # Explicit 1-speaker monologue mode: skip clustering completely
+        if int(num_speakers or 0) == 1:
+            updated = [{**seg, "speaker": "speaker_1"} for seg in segments]
+            return updated, {"speaker_1": "Человек 1"}
+
         session = self._ensure_session(on_status=on_status)
         if on_status:
             on_status("Определение собеседников...")
@@ -341,12 +428,18 @@ class SpeakerDiarizer:
             if session is not None
             else DEFAULT_FALLBACK_SIM_THRESHOLD
         )
+        centroid_merge_threshold = (
+            NEURAL_CENTROID_MERGE_THRESHOLD
+            if session is not None
+            else FALLBACK_CENTROID_MERGE_THRESHOLD
+        )
 
-        # Compute embeddings for segments with enough audio
+        # Compute embeddings and active speech durations for segments
         total_samples = audio_16k.size
         seg_embs: list[np.ndarray | None] = [None] * len(segments)
-        seg_durs: list[float] = [0.0] * len(segments)
-        anchor_indices: list[int] = []
+        seg_active_durs: list[float] = [0.0] * len(segments)
+        long_indices: list[int] = []
+        medium_indices: list[int] = []
         short_indices: list[int] = []
 
         for idx, seg in enumerate(segments):
@@ -354,48 +447,62 @@ class SpeakerDiarizer:
             s1 = min(total_samples, int(round(float(seg.get("end", 0.0)) * SAMPLE_RATE)))
             if s1 <= s0:
                 continue
-            dur = (s1 - s0) / SAMPLE_RATE
-            seg_durs[idx] = dur
+            raw_dur = (s1 - s0) / SAMPLE_RATE
+            if raw_dur < 0.25:
+                continue
             chunk = audio_16k[s0:s1]
-            if dur >= 0.65:
-                seg_embs[idx] = self._extract_embedding(chunk, session)
-                anchor_indices.append(idx)
-            elif dur >= 0.25:
-                seg_embs[idx] = self._extract_embedding(chunk, session)
+            emb, active_dur = self._extract_embedding(chunk, session)
+            seg_embs[idx] = emb
+            seg_active_durs[idx] = max(active_dur, raw_dur * 0.5)
+            if active_dur >= 1.2:
+                long_indices.append(idx)
+            elif active_dur >= 0.65:
+                medium_indices.append(idx)
+            else:
                 short_indices.append(idx)
 
-        # If all segments are short (< 0.65s), promote short ones to anchors
-        if not anchor_indices and short_indices:
+        # Prefer >= 1.2s anchors to avoid noisy short-clip false splits
+        if len(long_indices) >= 2:
+            anchor_indices = long_indices
+            assign_indices = medium_indices + short_indices
+        elif long_indices or medium_indices:
+            anchor_indices = long_indices + medium_indices
+            assign_indices = short_indices
+        else:
             anchor_indices = list(short_indices)
-            short_indices = []
+            assign_indices = []
 
         raw_labels: list[int | None] = [None] * len(segments)
         centroids: dict[int, np.ndarray] = {}
 
         if anchor_indices:
             emb_mat = np.stack([seg_embs[i] for i in anchor_indices], axis=0)  # type: ignore[arg-type]
+            w_arr = np.array([seg_active_durs[i] for i in anchor_indices], dtype=np.float32)
             cluster_ids = _agglomerative_cosine_cluster(
                 emb_mat,
+                w_arr,
                 num_speakers=num_speakers,
                 sim_threshold=sim_threshold,
+                centroid_merge_threshold=centroid_merge_threshold,
             )
-            cluster_members: dict[int, list[np.ndarray]] = {}
+            cluster_members: dict[int, list[int]] = {}
             for seg_i, cid in zip(anchor_indices, cluster_ids):
                 raw_labels[seg_i] = cid
-                cluster_members.setdefault(cid, []).append(seg_embs[seg_i])  # type: ignore[arg-type]
+                cluster_members.setdefault(cid, []).append(seg_i)
 
-            for cid, vecs in cluster_members.items():
-                c = np.mean(np.stack(vecs, axis=0), axis=0)
-                centroids[cid] = c / (float(np.linalg.norm(c)) + 1e-8)
+            for cid, idxs in cluster_members.items():
+                vecs = np.stack([seg_embs[i] for i in idxs], axis=0)  # type: ignore[arg-type]
+                ws = np.array([seg_active_durs[i] for i in idxs], dtype=np.float32)
+                centroids[cid] = _weighted_centroid(vecs, ws)
 
-            # Assign short segments to best-matching cluster centroid
-            for idx in short_indices:
+            # Assign shorter segments to best-matching cluster centroid
+            for idx in assign_indices:
                 emb = seg_embs[idx]
                 if emb is None or not centroids:
                     continue
                 best_cid = max(centroids, key=lambda c: float(emb @ centroids[c]))
                 best_sim = float(emb @ centroids[best_cid])
-                if best_sim >= 0.30:
+                if best_sim >= 0.28:
                     raw_labels[idx] = best_cid
 
         # Fill any unassigned (tiny) segments from temporally nearest assigned neighbor
@@ -415,11 +522,11 @@ class SpeakerDiarizer:
                 )
                 raw_labels[i] = raw_labels[nearest]
 
-        # Anti-flicker smoothing for very short isolated middle turns (< 0.8s)
+        # Anti-flicker smoothing for short isolated middle turns (< 1.0s)
         if len(raw_labels) >= 3 and len(centroids) > 1:
             for i in range(1, len(raw_labels) - 1):
                 if (
-                    seg_durs[i] < 0.8
+                    seg_active_durs[i] < 1.0
                     and raw_labels[i - 1] == raw_labels[i + 1]
                     and raw_labels[i] != raw_labels[i - 1]
                 ):
@@ -437,7 +544,7 @@ class SpeakerDiarizer:
                     else:
                         sim_neighbor = float(emb @ centroids[neighbor_cid])
                         sim_cur = float(emb @ centroids[cur_cid])
-                        if (sim_cur - sim_neighbor) < 0.08:
+                        if (sim_cur - sim_neighbor) < 0.10:
                             raw_labels[i] = neighbor_cid
 
         # Renumber speakers chronologically by first appearance: speaker_1, speaker_2, ...

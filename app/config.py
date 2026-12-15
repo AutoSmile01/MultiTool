@@ -26,9 +26,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "device": "auto",  # auto | cuda | cpu
     "compute_type": "auto",  # auto | float16 | int8
     "beam_size": 5,
+    "initial_prompt": "",
     "vad_filter": True,
     "diarization_enabled": True,
-    "diarization_speakers": 0,  # 0 = auto, 2..6 = fixed count
+    "diarization_speakers": 0,  # 0 = auto, 1 = monologue, 2..6 = fixed count
     "realtime_enabled": True,
     "mic_device": None,  # None = system default
     "theme": "deep-slate",
@@ -73,14 +74,20 @@ def load_settings() -> dict[str, Any]:
     return settings
 
 
+def _write_json_atomic(path: Path, payload: Any) -> None:
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    os.replace(tmp_path, path)
+
+
 def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
     ensure_directories()
     merged = dict(DEFAULT_SETTINGS)
     merged.update(settings)
-    SETTINGS_FILE.write_text(
-        json.dumps(merged, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    _write_json_atomic(SETTINGS_FILE, merged)
     return merged
 
 
@@ -97,10 +104,7 @@ def load_history() -> list[dict[str, Any]]:
 
 def save_history(items: list[dict[str, Any]]) -> None:
     ensure_directories()
-    HISTORY_FILE.write_text(
-        json.dumps(items, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    _write_json_atomic(HISTORY_FILE, items)
 
 
 def format_timestamp_srt(seconds: float) -> str:
@@ -218,7 +222,21 @@ def build_export_content(item: dict[str, Any], fmt: str) -> str:
     return text + "\n"
 
 
+_WIN_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def sanitize_filename(name: str) -> str:
     invalid = '<>:"/\\|?*'
     cleaned = "".join("_" if ch in invalid else ch for ch in name).strip().strip(".")
-    return cleaned[:100] or "transcript"
+    cleaned = cleaned[:100] or "transcript"
+    stem = cleaned.split(".")[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        cleaned = f"_{cleaned}"
+    return cleaned

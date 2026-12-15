@@ -199,9 +199,11 @@
       const spkCount = Number(s.diarization_speakers) || 0;
       diarPill.textContent = !diarOn
         ? "Спикеры: Выкл"
-        : spkCount > 0
-          ? `Спикеры: ${spkCount}`
-          : "Спикеры: Авто";
+        : spkCount === 1
+          ? "1 человек"
+          : spkCount > 1
+            ? `Спикеры: ${spkCount}`
+            : "Спикеры: Авто";
       diarPill.classList.toggle("meta-pill-off", !diarOn);
     }
 
@@ -604,6 +606,13 @@
 
       input.addEventListener("blur", commitRename);
 
+      chip.addEventListener("click", (e) => {
+        if (e.target !== input) {
+          input.focus();
+          input.select();
+        }
+      });
+
       chip.appendChild(dot);
       chip.appendChild(input);
       chip.appendChild(editIcon);
@@ -989,6 +998,9 @@
 
     $("select-language").value = s.language || "auto";
     $("select-device").value = s.device || "auto";
+    const beamVal = [2, 5, 8].includes(Number(s.beam_size)) ? String(Number(s.beam_size)) : "5";
+    $("select-beam-size").value = beamVal;
+    $("input-initial-prompt").value = s.initial_prompt || "";
     $("toggle-realtime").checked = s.realtime_enabled !== false;
     $("toggle-vad").checked = Boolean(s.vad_filter);
     const diarOn = s.diarization_enabled !== false;
@@ -1048,14 +1060,25 @@
       return;
     }
 
+    if (eventName === "history_updated") {
+      if (payload && Array.isArray(payload.history)) {
+        state.history = payload.history;
+        if (window.location.hash === "#settings") {
+          renderStats();
+        }
+      }
+      return;
+    }
+
     if (eventName === "apply_replacements_now") {
+      if (state.recording || state.transcribing) return;
       const rules = state.settings.word_replacements || [];
       let text = $("transcript-editor").value || "";
       if (!rules.length || !text) return;
       for (const r of rules) {
         if (!r.find) continue;
         const escaped = r.find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        text = text.replace(new RegExp(escaped, "gi"), r.replace || "");
+        text = text.replace(new RegExp(escaped, "gi"), () => r.replace || "");
       }
       $("transcript-editor").value = text;
       updateWordStats(text);
@@ -1208,6 +1231,10 @@
 
     // File pick
     $("btn-pick-file").addEventListener("click", async () => {
+      if (state.recording) {
+        showToast("Сначала останови или отмени текущую запись", "error");
+        return;
+      }
       const res = await window.pywebview.api.pick_media_file();
       if (!res.ok && !res.cancelled) {
         showToast(res.error || "Не удалось открыть файл", "error");
@@ -1483,7 +1510,7 @@
       for (const r of rules) {
         if (!r.find) continue;
         const escaped = r.find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        text = text.replace(new RegExp(escaped, "gi"), r.replace || "");
+        text = text.replace(new RegExp(escaped, "gi"), () => r.replace || "");
       }
       $("transcript-editor").value = text;
       updateWordStats(text);
@@ -1575,6 +1602,8 @@
     });
     $("select-language").addEventListener("change", (e) => patchSettings({ language: e.target.value }));
     $("select-device").addEventListener("change", (e) => patchSettings({ device: e.target.value }));
+    $("select-beam-size").addEventListener("change", (e) => patchSettings({ beam_size: Number(e.target.value) || 5 }));
+    $("input-initial-prompt").addEventListener("change", (e) => patchSettings({ initial_prompt: e.target.value.trim() }));
     $("toggle-realtime").addEventListener("change", (e) => patchSettings({ realtime_enabled: e.target.checked }));
     $("toggle-vad").addEventListener("change", (e) => patchSettings({ vad_filter: e.target.checked }));
     $("toggle-diarization").addEventListener("change", (e) => {

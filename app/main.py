@@ -80,7 +80,6 @@ def _configure_taskbar_relaunch(hwnd: int) -> None:
         PKEY_RELAUNCH_NAME = PROPERTYKEY(FMTID_AppUserModel, 4)
 
         shell32 = windll.shell32
-        ole32 = windll.ole32
         store_ptr = c_void_p()
 
         hr = shell32.SHGetPropertyStoreForWindow(

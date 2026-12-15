@@ -68,6 +68,51 @@ def decode_audio_16k(audio_path: str | Path) -> np.ndarray:
     return pcm16.astype(np.float32) / 32768.0
 
 
+def preprocess_audio_for_asr(audio_16k: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+    """Clean 16kHz speech audio: remove DC offset, sub-70Hz rumble, and gently boost quiet voices."""
+    if audio_16k.size == 0:
+        return audio_16k.astype(np.float32, copy=False)
+
+    sig = audio_16k.astype(np.float32, copy=True)
+    # 1. Remove DC offset
+    sig -= float(sig.mean())
+
+    # 2. Zero-phase FFT high-pass filter (smooth taper 55..80 Hz) to cut hum & desk rumble
+    n = sig.size
+    if n >= 512:
+        spec = np.fft.rfft(sig)
+        freqs = np.fft.rfftfreq(n, d=1.0 / sample_rate)
+        gain = np.ones(freqs.size, dtype=np.float32)
+        gain[freqs <= 55.0] = 0.0
+        trans = (freqs > 55.0) & (freqs < 80.0)
+        if np.any(trans):
+            t = (freqs[trans] - 55.0) / 25.0
+            gain[trans] = 0.5 - 0.5 * np.cos(np.pi * t)
+        spec *= gain
+        sig = np.fft.irfft(spec, n=n).astype(np.float32, copy=False)
+
+    # 3. Adaptive speech loudness normalization (boost quiet microphones without amplifying silence)
+    win = 320  # 20 ms
+    num_frames = sig.size // win
+    if num_frames >= 5:
+        blocks = sig[: num_frames * win].reshape(num_frames, win)
+        frame_rms = np.sqrt(np.mean(blocks * blocks, axis=1))
+        speech_level = float(np.percentile(frame_rms, 95))
+    else:
+        speech_level = float(np.sqrt(np.mean(sig * sig)))
+
+    if 0.0015 < speech_level < 0.08:
+        target_gain = min(10.0, 0.08 / speech_level)
+        peak = float(np.max(np.abs(sig)))
+        if peak > 1e-6:
+            max_no_clip_gain = 0.95 / peak
+            target_gain = min(target_gain, max_no_clip_gain)
+        if target_gain > 1.05:
+            sig *= target_gain
+
+    return np.clip(sig, -1.0, 1.0)
+
+
 def register_cuda_dlls() -> None:
     """Expose pip-installed nvidia-cublas-cu12 and nvidia-cudnn-cu12 DLLs on Windows."""
     if os.name != "nt":
@@ -237,6 +282,8 @@ class WhisperEngine:
         vad_filter: bool = True,
         diarization_enabled: bool = False,
         diarization_speakers: int = 0,
+        initial_prompt: str = "",
+        hotwords: str = "",
         on_status: Callable[[str], None] | None = None,
         on_progress: Callable[[float, str], None] | None = None,
     ) -> dict[str, Any]:
@@ -250,26 +297,49 @@ class WhisperEngine:
         if on_status:
             on_status("Декодирование аудио...")
 
-        audio_array = decode_audio_16k(audio_path)
+        raw_audio = decode_audio_16k(audio_path)
         if self._cancel_event.is_set():
             raise RuntimeError("Расшифровка отменена")
-        if audio_array.size == 0:
+        if raw_audio.size == 0:
             raise RuntimeError("Аудиодорожка пуста")
+
+        audio_array = preprocess_audio_for_asr(raw_audio)
 
         if on_status:
             on_status("Расшифровка аудио...")
 
         lang_arg = None if not language or language == "auto" else language
+        prompt_arg = initial_prompt.strip() or None
+        hotwords_arg = hotwords.strip() or None
+        need_word_ts = bool(diarization_enabled and int(diarization_speakers or 0) != 1)
+        vad_params = {
+            "threshold": 0.35,
+            "neg_threshold": 0.25,
+            "min_speech_duration_ms": 180,
+            "min_silence_duration_ms": 700,
+            "speech_pad_ms": 400,
+        }
 
         def _run_inference(active_model: Any) -> tuple[list[dict[str, Any]], list[str], float, str, float]:
-            segments_iter, info = active_model.transcribe(
-                audio_array,
-                language=lang_arg,
-                beam_size=max(1, int(beam_size)),
-                vad_filter=bool(vad_filter),
-                vad_parameters={"min_silence_duration_ms": 450},
-                word_timestamps=bool(diarization_enabled),
-            )
+            transcribe_kwargs: dict[str, Any] = {
+                "language": lang_arg,
+                "beam_size": max(1, min(10, int(beam_size))),
+                "patience": 1.2,
+                "repetition_penalty": 1.05,
+                "compression_ratio_threshold": 2.2,
+                "language_detection_segments": 3,
+                "vad_filter": bool(vad_filter),
+                "vad_parameters": vad_params,
+                "word_timestamps": need_word_ts,
+            }
+            if need_word_ts:
+                transcribe_kwargs["hallucination_silence_threshold"] = 1.5
+            if prompt_arg:
+                transcribe_kwargs["initial_prompt"] = prompt_arg
+            if hotwords_arg:
+                transcribe_kwargs["hotwords"] = hotwords_arg
+
+            segments_iter, info = active_model.transcribe(audio_array, **transcribe_kwargs)
 
             total_dur = float(getattr(info, "duration", 0.0) or 0.0)
             det_lang = str(getattr(info, "language", "") or "")
@@ -284,7 +354,7 @@ class WhisperEngine:
                 seg_text = (seg.text or "").strip()
                 if not seg_text:
                     continue
-                if diarization_enabled:
+                if need_word_ts:
                     sub_segs = split_segment_by_words(
                         seg.start, seg.end, seg_text, getattr(seg, "words", None)
                     )
@@ -301,7 +371,7 @@ class WhisperEngine:
                     parts.append(seg_text)
                 if on_progress:
                     pct = (
-                        min(0.95 if diarization_enabled else 0.99, float(seg.end) / total_dur)
+                        min(0.95 if need_word_ts else 0.99, float(seg.end) / total_dur)
                         if total_dur > 0
                         else 0.5
                     )
@@ -361,6 +431,8 @@ class WhisperEngine:
         device: str = "auto",
         compute_type: str = "auto",
         vad_filter: bool = True,
+        initial_prompt: str = "",
+        hotwords: str = "",
         stop_event: threading.Event | None = None,
         on_status: Callable[[str], None] | None = None,
     ) -> str:
@@ -376,15 +448,26 @@ class WhisperEngine:
             )
             if stop_event is not None and stop_event.is_set():
                 return ""
+            cleaned = preprocess_audio_for_asr(audio_array)
             lang_arg = None if not language or language == "auto" else language
-            segments_iter, _ = model.transcribe(
-                audio_array,
-                language=lang_arg,
-                beam_size=1,
-                vad_filter=bool(vad_filter),
-                vad_parameters={"min_silence_duration_ms": 400},
-                condition_on_previous_text=False,
-            )
+            live_kwargs: dict[str, Any] = {
+                "language": lang_arg,
+                "beam_size": 1,
+                "vad_filter": bool(vad_filter),
+                "vad_parameters": {
+                    "threshold": 0.35,
+                    "neg_threshold": 0.25,
+                    "min_speech_duration_ms": 150,
+                    "min_silence_duration_ms": 500,
+                    "speech_pad_ms": 300,
+                },
+                "condition_on_previous_text": False,
+            }
+            if initial_prompt.strip():
+                live_kwargs["initial_prompt"] = initial_prompt.strip()
+            if hotwords.strip():
+                live_kwargs["hotwords"] = hotwords.strip()
+            segments_iter, _ = model.transcribe(cleaned, **live_kwargs)
             parts = []
             for seg in segments_iter:
                 if stop_event is not None and stop_event.is_set():

@@ -261,6 +261,10 @@ class AudioRecorder:
         ensure_directories()
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         wav_path = RECORDINGS_DIR / f"rec_{stamp}.wav"
+        suffix = 1
+        while wav_path.exists():
+            wav_path = RECORDINGS_DIR / f"rec_{stamp}_{suffix}.wav"
+            suffix += 1
         with wave.open(str(wav_path), "wb") as wf:
             wf.setnchannels(CHANNELS)
             wf.setsampwidth(2)

@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import base64
 import json
-import mimetypes
 import os
 import re
 import shutil
 import subprocess
 import threading
-import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -187,7 +185,8 @@ class TranscriberAPI:
         return {"ok": True}
 
     def shutdown(self) -> None:
-        self._live_stop.set()
+        with self._live_lock:
+            self._live_stop.set()
         self._hotkey.stop()
         self._recorder.cancel()
         self._engine.cancel()
@@ -311,8 +310,25 @@ class TranscriberAPI:
             if not find:
                 continue
             pattern = re.compile(re.escape(find), re.IGNORECASE)
-            out = pattern.sub(repl, out)
+            out = pattern.sub(lambda _m, r=repl: r, out)
         return out
+
+    @staticmethod
+    def _build_hotwords(settings: dict[str, Any]) -> str:
+        if not settings.get("replacements_enabled", True):
+            return ""
+        rules = settings.get("word_replacements") or []
+        terms: list[str] = []
+        seen: set[str] = set()
+        for rule in rules:
+            term = str(rule.get("replace") or "").strip()
+            key = term.lower()
+            if term and key not in seen:
+                seen.add(key)
+                terms.append(term)
+            if len(terms) >= 30:
+                break
+        return " ".join(terms)
 
     def _dialog_owner(self) -> webview.Window | None:
         return self._settings_window or self._window
@@ -503,9 +519,12 @@ class TranscriberAPI:
 
         def loop() -> None:
             last_duration = 0.0
+            hotwords = self._build_hotwords(settings_snapshot)
+            initial_prompt = str(settings_snapshot.get("initial_prompt") or "")
             while not stop_event.is_set():
-                # Wait ~1.8s between live updates, checking stop event frequently
-                if stop_event.wait(1.8):
+                # Scale wait interval gently on long recordings to avoid saturating CPU/GPU
+                wait_sec = min(6.0, max(1.8, last_duration * 0.08))
+                if stop_event.wait(wait_sec):
                     break
                 st = self._recorder.get_status()
                 if not st.get("recording") or st.get("paused"):
@@ -523,6 +542,8 @@ class TranscriberAPI:
                         device=str(settings_snapshot.get("device", "auto")),
                         compute_type=str(settings_snapshot.get("compute_type", "auto")),
                         vad_filter=bool(settings_snapshot.get("vad_filter", True)),
+                        initial_prompt=initial_prompt,
+                        hotwords=hotwords,
                         stop_event=stop_event,
                         on_status=lambda msg: self._emit(
                             "live_state", {"busy": True, "message": msg}
@@ -601,6 +622,8 @@ class TranscriberAPI:
     def pick_media_file(self) -> dict[str, Any]:
         if self._window is None:
             return {"ok": False}
+        if self._recorder.get_status().get("recording"):
+            return {"ok": False, "error": "Сначала останови или отмени текущую запись"}
         if self._transcribing:
             return {"ok": False, "error": "Уже идёт расшифровка"}
         file_types = (
@@ -619,6 +642,8 @@ class TranscriberAPI:
         return self.transcribe_file_path(chosen)
 
     def transcribe_file_path(self, file_path: str) -> dict[str, Any]:
+        if self._recorder.get_status().get("recording"):
+            return {"ok": False, "error": "Сначала останови или отмени текущую запись"}
         if self._transcribing:
             return {"ok": False, "error": "Уже идёт расшифровка"}
         p = Path(file_path)
@@ -681,6 +706,8 @@ class TranscriberAPI:
                     vad_filter=bool(settings_snapshot.get("vad_filter", True)),
                     diarization_enabled=bool(settings_snapshot.get("diarization_enabled", True)),
                     diarization_speakers=int(settings_snapshot.get("diarization_speakers", 0) or 0),
+                    initial_prompt=str(settings_snapshot.get("initial_prompt") or ""),
+                    hotwords=self._build_hotwords(settings_snapshot),
                     on_status=lambda msg: self._emit(
                         "transcribe_status", {"message": msg}
                     ),
@@ -747,7 +774,11 @@ class TranscriberAPI:
                             existing["segments"] = (existing.get("segments") or []) + shifted_segs
 
                             append_text = (
-                                format_transcript_with_speakers(shifted_segs, merged_speakers)
+                                format_transcript_with_speakers(
+                                    shifted_segs,
+                                    merged_speakers,
+                                    force_labels=len(merged_speakers) >= 2,
+                                )
                                 if merged_speakers
                                 else final_text
                             )
@@ -864,8 +895,13 @@ class TranscriberAPI:
                             )
                         except Exception:
                             pass
-                    return {"ok": True, "item": item}
-        return {"ok": False, "error": "Запись не найдена"}
+                    history_snapshot = list(self._history)
+                    item_snapshot = dict(item)
+                    break
+            else:
+                return {"ok": False, "error": "Запись не найдена"}
+        self._emit("history_updated", {"history": history_snapshot}, target="settings")
+        return {"ok": True, "item": item_snapshot}
 
     def rename_speaker(
         self, item_id: str, speaker_id: str, new_name: str
@@ -922,20 +958,27 @@ class TranscriberAPI:
                 except Exception:
                     pass
 
-            return {
-                "ok": True,
-                "item": item,
-                "old_name": old_name,
-                "new_name": cleaned,
-            }
+            history_snapshot = list(self._history)
+            item_snapshot = dict(item)
+        self._emit("history_updated", {"history": history_snapshot}, target="settings")
+        return {
+            "ok": True,
+            "item": item_snapshot,
+            "old_name": old_name,
+            "new_name": cleaned,
+        }
 
     def delete_history_item(self, item_id: str) -> dict[str, Any]:
         with self._state_lock:
             before = len(self._history)
             self._history = [i for i in self._history if i.get("id") != item_id]
-            if len(self._history) != before:
+            changed = len(self._history) != before
+            if changed:
                 save_history(self._history)
-        return {"ok": True, "history": self._history}
+            history_snapshot = list(self._history)
+        if changed:
+            self._emit("history_updated", {"history": history_snapshot}, target="settings")
+        return {"ok": True, "history": history_snapshot}
 
     def save_to_default_folder(self, item_id: str, fmt: str = "txt") -> dict[str, Any]:
         with self._state_lock:
