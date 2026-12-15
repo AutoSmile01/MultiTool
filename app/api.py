@@ -24,6 +24,7 @@ from .config import (
     THEMES_DIR,
     build_export_content,
     ensure_directories,
+    format_transcript_with_speakers,
     load_history,
     load_settings,
     sanitize_filename,
@@ -678,6 +679,8 @@ class TranscriberAPI:
                     compute_type=str(settings_snapshot.get("compute_type", "auto")),
                     beam_size=int(settings_snapshot.get("beam_size", 5)),
                     vad_filter=bool(settings_snapshot.get("vad_filter", True)),
+                    diarization_enabled=bool(settings_snapshot.get("diarization_enabled", True)),
+                    diarization_speakers=int(settings_snapshot.get("diarization_speakers", 0) or 0),
                     on_status=lambda msg: self._emit(
                         "transcribe_status", {"message": msg}
                     ),
@@ -691,16 +694,27 @@ class TranscriberAPI:
                     ),
                 )
 
-                final_text = result["text"]
                 final_segments = result["segments"]
+                final_speakers: dict[str, str] = dict(result.get("speakers") or {})
                 if settings_snapshot.get("replacements_enabled", True):
                     rules = settings_snapshot.get("word_replacements") or []
                     if rules:
-                        final_text = self._apply_word_replacements(final_text, rules)
                         for seg in final_segments:
                             seg["text"] = self._apply_word_replacements(
                                 seg.get("text", ""), rules
                             )
+                        if final_speakers:
+                            final_text = format_transcript_with_speakers(
+                                final_segments, final_speakers
+                            )
+                        else:
+                            final_text = self._apply_word_replacements(
+                                result["text"], rules
+                            )
+                    else:
+                        final_text = result["text"]
+                else:
+                    final_text = result["text"]
 
                 updated_existing = False
                 item: dict[str, Any] | None = None
@@ -712,22 +726,38 @@ class TranscriberAPI:
                             None,
                         )
                         if existing is not None:
-                            prev_text = (existing.get("text") or "").rstrip()
-                            if prev_text and final_text:
-                                existing["text"] = f"{prev_text} {final_text}"
-                            elif final_text:
-                                existing["text"] = final_text
+                            merged_speakers = dict(existing.get("speakers") or {})
+                            for spk_id, spk_name in final_speakers.items():
+                                if spk_id not in merged_speakers:
+                                    merged_speakers[spk_id] = spk_name
+                            if merged_speakers:
+                                existing["speakers"] = merged_speakers
 
                             offset = float(existing.get("duration") or 0.0)
-                            shifted_segs = [
-                                {
+                            shifted_segs = []
+                            for s in final_segments:
+                                shifted = {
                                     "start": round(float(s["start"]) + offset, 2),
                                     "end": round(float(s["end"]) + offset, 2),
                                     "text": s["text"],
                                 }
-                                for s in final_segments
-                            ]
+                                if s.get("speaker"):
+                                    shifted["speaker"] = s["speaker"]
+                                shifted_segs.append(shifted)
                             existing["segments"] = (existing.get("segments") or []) + shifted_segs
+
+                            append_text = (
+                                format_transcript_with_speakers(shifted_segs, merged_speakers)
+                                if merged_speakers
+                                else final_text
+                            )
+                            prev_text = (existing.get("text") or "").rstrip()
+                            sep = "\n\n" if (merged_speakers and len(merged_speakers) >= 2) else " "
+                            if prev_text and append_text:
+                                existing["text"] = f"{prev_text}{sep}{append_text}"
+                            elif append_text:
+                                existing["text"] = append_text
+
                             existing["duration"] = round(
                                 offset + float(result["duration"] or 0.0), 2
                             )
@@ -752,6 +782,7 @@ class TranscriberAPI:
                         "title": title,
                         "text": final_text,
                         "segments": final_segments,
+                        "speakers": final_speakers,
                         "language": result["language"],
                         "duration": result["duration"],
                         "model": result["model"],
@@ -835,6 +866,68 @@ class TranscriberAPI:
                             pass
                     return {"ok": True, "item": item}
         return {"ok": False, "error": "Запись не найдена"}
+
+    def rename_speaker(
+        self, item_id: str, speaker_id: str, new_name: str
+    ) -> dict[str, Any]:
+        """Rename a detected speaker in an already transcribed conversation."""
+        with self._state_lock:
+            item = next((i for i in self._history if i.get("id") == item_id), None)
+            if item is None:
+                return {"ok": False, "error": "Запись не найдена"}
+
+            speakers = item.get("speakers")
+            if not isinstance(speakers, dict) or speaker_id not in speakers:
+                return {"ok": False, "error": "Собеседник не найден"}
+
+            cleaned = " ".join(str(new_name or "").split()).strip()[:60]
+            if not cleaned:
+                m = re.search(r"(\d+)$", speaker_id)
+                cleaned = f"Человек {m.group(1)}" if m else "Человек 1"
+
+            for other_id, other_name in speakers.items():
+                if other_id != speaker_id and str(other_name).strip().lower() == cleaned.lower():
+                    return {
+                        "ok": False,
+                        "error": f"Имя «{cleaned}» уже используется другим собеседником",
+                    }
+
+            old_name = str(speakers[speaker_id])
+            if cleaned == old_name:
+                return {"ok": True, "item": item, "unchanged": True}
+
+            speakers[speaker_id] = cleaned
+            current_text = str(item.get("text") or "")
+
+            label_re = re.compile(rf"(?m)^{re.escape(old_name)}:(?=\s|$)")
+            if label_re.search(current_text):
+                item["text"] = label_re.sub(lambda _m: f"{cleaned}:", current_text)
+            elif len(speakers) == 1 and current_text.strip():
+                item["text"] = f"{cleaned}: {current_text.strip()}"
+            elif item.get("segments"):
+                item["text"] = format_transcript_with_speakers(
+                    item["segments"], speakers, force_labels=True
+                )
+
+            item["updated_at"] = datetime.now().strftime("%H:%M:%S")
+            save_history(self._history)
+
+            saved_path = item.get("saved_path")
+            if saved_path and Path(saved_path).exists():
+                try:
+                    ext = Path(saved_path).suffix.lstrip(".") or "txt"
+                    Path(saved_path).write_text(
+                        build_export_content(item, ext), encoding="utf-8"
+                    )
+                except Exception:
+                    pass
+
+            return {
+                "ok": True,
+                "item": item,
+                "old_name": old_name,
+                "new_name": cleaned,
+            }
 
     def delete_history_item(self, item_id: str) -> dict[str, Any]:
         with self._state_lock:

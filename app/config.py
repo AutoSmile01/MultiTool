@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "compute_type": "auto",  # auto | float16 | int8
     "beam_size": 5,
     "vad_filter": True,
+    "diarization_enabled": True,
+    "diarization_speakers": 0,  # 0 = auto, 2..6 = fixed count
     "realtime_enabled": True,
     "mic_device": None,  # None = system default
     "theme": "deep-slate",
@@ -117,10 +120,59 @@ def format_timestamp_short(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+_DEFAULT_SPEAKER_RE = re.compile(r"^Человек \d+$")
+
+
+def has_custom_speaker_names(speakers: dict[str, str] | None) -> bool:
+    if not speakers:
+        return False
+    return any(not _DEFAULT_SPEAKER_RE.match(str(v).strip()) for v in speakers.values())
+
+
+def format_transcript_with_speakers(
+    segments: list[dict[str, Any]],
+    speakers: dict[str, str] | None = None,
+    *,
+    force_labels: bool = False,
+) -> str:
+    """Format segments into readable text, grouping consecutive turns by speaker."""
+    if not segments:
+        return ""
+    speakers = speakers or {}
+    seg_spk_ids = [s.get("speaker") for s in segments if s.get("speaker")]
+    unique_spks = list(dict.fromkeys(seg_spk_ids))
+
+    use_labels = bool(speakers) and (
+        force_labels or len(unique_spks) >= 2 or has_custom_speaker_names(speakers)
+    )
+    if not use_labels:
+        return " ".join(
+            (s.get("text") or "").strip() for s in segments if (s.get("text") or "").strip()
+        ).strip()
+
+    turns: list[tuple[str, list[str]]] = []
+    for seg in segments:
+        seg_text = (seg.get("text") or "").strip()
+        if not seg_text:
+            continue
+        spk_id = str(seg.get("speaker") or "speaker_1")
+        spk_name = str(speakers.get(spk_id) or spk_id)
+        if turns and turns[-1][0] == spk_name:
+            turns[-1][1].append(seg_text)
+        else:
+            turns.append((spk_name, [seg_text]))
+
+    return "\n\n".join(f"{name}: {' '.join(parts)}" for name, parts in turns).strip()
+
+
 def build_export_content(item: dict[str, Any], fmt: str) -> str:
     fmt = fmt.lower().lstrip(".")
     text = (item.get("text") or "").strip()
     segments = item.get("segments") or []
+    speakers = item.get("speakers") or {}
+    show_spk = bool(speakers) and (
+        len(speakers) >= 2 or has_custom_speaker_names(speakers)
+    )
 
     if fmt == "srt":
         if not segments:
@@ -130,6 +182,9 @@ def build_export_content(item: dict[str, Any], fmt: str) -> str:
             start = format_timestamp_srt(float(seg.get("start", 0.0)))
             end = format_timestamp_srt(float(seg.get("end", 0.0)))
             seg_text = (seg.get("text") or "").strip()
+            spk_id = seg.get("speaker")
+            if show_spk and spk_id and spk_id in speakers:
+                seg_text = f"{speakers[spk_id]}: {seg_text}"
             lines.append(f"{idx}\n{start} --> {end}\n{seg_text}\n")
         return "\n".join(lines)
 
@@ -143,12 +198,20 @@ def build_export_content(item: dict[str, Any], fmt: str) -> str:
             meta += f" | Язык: {lang}"
         if model:
             meta += f" | Модель: {model}"
+        if speakers:
+            meta += f" | Собеседники: {', '.join(speakers.values())}"
         parts = [f"# {title}", "", meta, "", text]
         if segments:
             parts.extend(["", "## Таймкоды", ""])
             for seg in segments:
                 ts = format_timestamp_short(float(seg.get("start", 0.0)))
-                parts.append(f"- **[{ts}]** {(seg.get('text') or '').strip()}")
+                spk_id = seg.get("speaker")
+                spk_prefix = (
+                    f"**{speakers[spk_id]}:** "
+                    if (show_spk and spk_id and spk_id in speakers)
+                    else ""
+                )
+                parts.append(f"- **[{ts}]** {spk_prefix}{(seg.get('text') or '').strip()}")
         return "\n".join(parts) + "\n"
 
     # Default: txt

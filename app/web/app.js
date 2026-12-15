@@ -24,6 +24,23 @@
     { id: "rose",    400: "#fb7185", 500: "#f43f5e", 600: "#e11d48" },
   ];
 
+  const SPEAKER_COLORS = [
+    "#3b82f6",
+    "#10b981",
+    "#f59e0b",
+    "#ec4899",
+    "#8b5cf6",
+    "#06b6d4",
+    "#f97316",
+    "#84cc16",
+  ];
+
+  function getSpeakerColor(speakerId) {
+    const match = String(speakerId || "").match(/(\d+)$/);
+    const idx = match ? Math.max(0, Number(match[1]) - 1) : 0;
+    return SPEAKER_COLORS[idx % SPEAKER_COLORS.length];
+  }
+
   function hexToRgba(hex, alpha) {
     const clean = hex.replace("#", "");
     const r = parseInt(clean.slice(0, 2), 16);
@@ -101,6 +118,7 @@
     $("transcript-editor").value = "";
     $("transcript-meta-text").textContent = "";
     $("transcript-segments").innerHTML = "";
+    renderSpeakersBar(null);
     $("save-status").textContent = "Готов к работе";
     updateWordStats("");
     setTranscriptMode("text");
@@ -174,6 +192,18 @@
     $("pill-model").textContent = s.model || "large-v3-turbo";
     const langLabels = { auto: "Язык: Авто", ru: "Язык: Русский", en: "Язык: English" };
     $("pill-lang").textContent = langLabels[s.language] || s.language;
+
+    const diarPill = $("pill-diar");
+    if (diarPill) {
+      const diarOn = s.diarization_enabled !== false;
+      const spkCount = Number(s.diarization_speakers) || 0;
+      diarPill.textContent = !diarOn
+        ? "Спикеры: Выкл"
+        : spkCount > 0
+          ? `Спикеры: ${spkCount}`
+          : "Спикеры: Авто";
+      diarPill.classList.toggle("meta-pill-off", !diarOn);
+    }
 
     // Redraw waveform in new theme colors if idle
     if (!state.recording) {
@@ -360,9 +390,11 @@
     const list = $("history-list");
     const items = state.history.filter((item) => {
       if (!query) return true;
+      const speakerNames = Object.values(item.speakers || {}).join(" ").toLowerCase();
       return (
         (item.title || "").toLowerCase().includes(query) ||
-        (item.text || "").toLowerCase().includes(query)
+        (item.text || "").toLowerCase().includes(query) ||
+        speakerNames.includes(query)
       );
     });
 
@@ -443,11 +475,14 @@
     const metaParts = [];
     if (item.created_at) metaParts.push(item.created_at);
     if (item.duration) metaParts.push(formatDuration(item.duration));
+    const spkTotal = Object.keys(item.speakers || {}).length;
+    if (spkTotal >= 2) metaParts.push(`Собеседников: ${spkTotal}`);
     if (item.language) metaParts.push(`Язык: ${item.language.toUpperCase()}`);
     if (item.device) metaParts.push(item.device.toUpperCase());
     $("transcript-meta-text").textContent = metaParts.join("  •  ");
 
-    renderSegments(item.segments || []);
+    renderSpeakersBar(item);
+    renderSegments(item.segments || [], item.speakers || {});
     updateWordStats(item.text || "");
     $("save-status").textContent = item.saved_path
       ? `Файл: ${item.saved_path}`
@@ -457,7 +492,126 @@
     updateIdleDockLabel();
   }
 
-  function renderSegments(segments) {
+  function renderSpeakersBar(item) {
+    const bar = $("speakers-bar");
+    const list = $("speakers-list");
+    if (!bar || !list) return;
+
+    const speakers = item && item.speakers && typeof item.speakers === "object" ? item.speakers : {};
+    const entries = Object.entries(speakers);
+    if (!item || !entries.length) {
+      bar.classList.add("hidden");
+      list.innerHTML = "";
+      return;
+    }
+
+    bar.classList.remove("hidden");
+    list.innerHTML = "";
+
+    const fitInputWidth = (input) => {
+      const len = Math.max(8, Math.min(26, (input.value || "").length + 2));
+      input.style.width = `${len}ch`;
+    };
+
+    for (const [speakerId, speakerName] of entries) {
+      const chip = document.createElement("div");
+      chip.className = "speaker-chip";
+
+      const dot = document.createElement("span");
+      dot.className = "speaker-dot";
+      dot.style.background = getSpeakerColor(speakerId);
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "speaker-name-input";
+      input.value = speakerName || speakerId;
+      input.maxLength = 60;
+      input.setAttribute("data-speaker-id", speakerId);
+      input.title = "Введи имя и нажми Enter";
+      fitInputWidth(input);
+
+      const editIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      editIcon.setAttribute("class", "speaker-edit-icon");
+      editIcon.setAttribute("viewBox", "0 0 24 24");
+      editIcon.setAttribute("fill", "none");
+      editIcon.setAttribute("stroke", "currentColor");
+      editIcon.setAttribute("stroke-width", "1.8");
+      editIcon.setAttribute("stroke-linecap", "round");
+      editIcon.setAttribute("stroke-linejoin", "round");
+      editIcon.innerHTML =
+        '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>';
+
+      let currentName = speakerName || speakerId;
+      let cancelled = false;
+      let saving = false;
+
+      const commitRename = async () => {
+        if (cancelled) {
+          cancelled = false;
+          return;
+        }
+        if (saving) return;
+        const proposed = input.value.trim();
+        if (proposed === currentName) {
+          input.value = currentName;
+          fitInputWidth(input);
+          return;
+        }
+        saving = true;
+        try {
+          await flushAutosave();
+          const res = await window.pywebview.api.rename_speaker(item.id, speakerId, proposed);
+          if (res && res.ok && res.item) {
+            const idx = state.history.findIndex((i) => i.id === item.id);
+            if (idx >= 0) state.history[idx] = res.item;
+            currentName = (res.item.speakers && res.item.speakers[speakerId]) || currentName;
+            input.value = currentName;
+            fitInputWidth(input);
+            $("transcript-editor").value = res.item.text || "";
+            updateWordStats(res.item.text || "");
+            renderSegments(res.item.segments || [], res.item.speakers || {});
+            renderHistory();
+            if (!res.unchanged) {
+              $("save-status").textContent = `Сохранено в ${res.item.updated_at || ""}`;
+              showToast(`«${res.old_name}» → «${res.new_name}»`, "success");
+            }
+          } else {
+            input.value = currentName;
+            fitInputWidth(input);
+            if (res && res.error) showToast(res.error, "error");
+          }
+        } finally {
+          saving = false;
+        }
+      };
+
+      input.addEventListener("input", () => fitInputWidth(input));
+
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitRename();
+          input.blur();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelled = true;
+          input.value = currentName;
+          fitInputWidth(input);
+          input.blur();
+        }
+      });
+
+      input.addEventListener("blur", commitRename);
+
+      chip.appendChild(dot);
+      chip.appendChild(input);
+      chip.appendChild(editIcon);
+      list.appendChild(chip);
+    }
+  }
+
+  function renderSegments(segments, speakers = {}) {
     const container = $("transcript-segments");
     container.innerHTML = "";
     if (!segments.length) {
@@ -467,16 +621,42 @@
       container.appendChild(empty);
       return;
     }
+    const spkMap = speakers || {};
     for (const seg of segments) {
       const row = document.createElement("div");
       row.className = "segment-row";
       const time = document.createElement("span");
       time.className = "segment-time";
       time.textContent = `${formatDuration(seg.start)} - ${formatDuration(seg.end)}`;
+      row.appendChild(time);
+
+      if (seg.speaker && spkMap[seg.speaker]) {
+        const spkBadge = document.createElement("button");
+        spkBadge.type = "button";
+        spkBadge.className = "segment-speaker";
+        spkBadge.title = "Нажми, чтобы переименовать собеседника";
+        const dot = document.createElement("span");
+        dot.className = "speaker-dot";
+        dot.style.background = getSpeakerColor(seg.speaker);
+        const lbl = document.createElement("span");
+        lbl.textContent = spkMap[seg.speaker];
+        spkBadge.appendChild(dot);
+        spkBadge.appendChild(lbl);
+        spkBadge.addEventListener("click", () => {
+          const targetInput = document.querySelector(
+            `.speaker-name-input[data-speaker-id="${seg.speaker}"]`
+          );
+          if (targetInput) {
+            targetInput.focus();
+            targetInput.select();
+          }
+        });
+        row.appendChild(spkBadge);
+      }
+
       const text = document.createElement("div");
       text.className = "segment-text";
       text.textContent = seg.text || "";
-      row.appendChild(time);
       row.appendChild(text);
       container.appendChild(row);
     }
@@ -811,6 +991,10 @@
     $("select-device").value = s.device || "auto";
     $("toggle-realtime").checked = s.realtime_enabled !== false;
     $("toggle-vad").checked = Boolean(s.vad_filter);
+    const diarOn = s.diarization_enabled !== false;
+    $("toggle-diarization").checked = diarOn;
+    $("select-diarization-speakers").value = String(s.diarization_speakers ?? 0);
+    $("select-diarization-speakers").disabled = !diarOn;
 
     $("toggle-hotkey").checked = Boolean(s.hotkey_enabled);
     $("input-hotkey").value = s.hotkey_combo || "ctrl+alt+r";
@@ -910,6 +1094,7 @@
       if (!isAppend) {
         state.activeItemId = null;
         state.appendPrefix = "";
+        renderSpeakersBar(null);
         renderHistory();
         $("transcript-title-input").value = payload.title || "";
         if (!state.settings.realtime_enabled) {
@@ -1086,6 +1271,15 @@
     $("btn-cancel-transcribe").addEventListener("click", async () => {
       await window.pywebview.api.cancel_transcription();
       $("progress-status").textContent = "Отмена...";
+    });
+
+    // Quick toggle speaker diarization from workspace header pill
+    $("pill-diar").addEventListener("click", async () => {
+      const next = state.settings.diarization_enabled === false;
+      await patchSettings({ diarization_enabled: next });
+      showToast(
+        next ? "Разделение по голосам включено" : "Разделение по голосам выключено"
+      );
     });
 
     // Transcript actions
@@ -1383,6 +1577,14 @@
     $("select-device").addEventListener("change", (e) => patchSettings({ device: e.target.value }));
     $("toggle-realtime").addEventListener("change", (e) => patchSettings({ realtime_enabled: e.target.checked }));
     $("toggle-vad").addEventListener("change", (e) => patchSettings({ vad_filter: e.target.checked }));
+    $("toggle-diarization").addEventListener("change", (e) => {
+      const enabled = e.target.checked;
+      $("select-diarization-speakers").disabled = !enabled;
+      patchSettings({ diarization_enabled: enabled });
+    });
+    $("select-diarization-speakers").addEventListener("change", (e) => {
+      patchSettings({ diarization_speakers: Number(e.target.value) || 0 });
+    });
 
     $("btn-refresh-mics").addEventListener("click", async () => {
       state.devices = await window.pywebview.api.list_devices();

@@ -62,6 +62,7 @@
               <span id="transcript-meta-text"></span>
               <span id="pill-model" class="meta-pill">large-v3-turbo</span>
               <span id="pill-lang" class="meta-pill">Авто</span>
+              <button id="pill-diar" type="button" class="meta-pill meta-pill-btn" title="Нажми, чтобы включить или выключить разделение по голосам">Спикеры: Авто</button>
               <span id="pill-live" class="meta-pill meta-pill-live hidden">LIVE</span>
             </div>
           </div>
@@ -112,6 +113,15 @@
           <div class="progress-bar-track">
             <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%"></div>
           </div>
+        </section>
+
+        <!-- Speakers Rename Bar (visible when transcript has detected speakers) -->
+        <section id="speakers-bar" class="speakers-bar hidden">
+          <div class="speakers-bar-head">
+            <span class="speakers-bar-title">Собеседники</span>
+            <span class="speakers-bar-hint">Нажми на имя, чтобы переименовать</span>
+          </div>
+          <div id="speakers-list" class="speakers-list"></div>
         </section>
 
         <!-- Clean Text Sheet + Shimmer Status Indicator -->
@@ -482,6 +492,32 @@
                   <input id="toggle-vad" type="checkbox" />
                   <span class="slider"></span>
                 </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <label for="toggle-diarization">Разделение по голосам (спикеры)</label>
+                  <span class="setting-desc">Помечает разных людей в диалоге (Человек 1, Человек 2...)</span>
+                </div>
+                <label class="switch">
+                  <input id="toggle-diarization" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <label for="select-diarization-speakers">Количество собеседников</label>
+                  <span class="setting-desc">«Авто» определяет число голосов автоматически</span>
+                </div>
+                <select id="select-diarization-speakers" class="select-input">
+                  <option value="0">Автоопределение</option>
+                  <option value="2">2 человека</option>
+                  <option value="3">3 человека</option>
+                  <option value="4">4 человека</option>
+                  <option value="5">5 человек</option>
+                  <option value="6">6 человек</option>
+                </select>
               </div>
             </div>
 

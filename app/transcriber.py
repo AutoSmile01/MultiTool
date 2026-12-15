@@ -9,6 +9,9 @@ from typing import Any, Callable
 
 import numpy as np
 
+from .config import format_transcript_with_speakers
+from .diarizer import SpeakerDiarizer, split_segment_by_words
+
 
 def decode_audio_16k(audio_path: str | Path) -> np.ndarray:
     """Decode any audio/video file to 16kHz mono float32 without relying on PyAV's removed metadata_errors arg."""
@@ -136,6 +139,7 @@ class WhisperEngine:
         self._model: Any = None
         self._loaded_key: tuple[str, str, str] | None = None
         self._cancel_event = threading.Event()
+        self._diarizer = SpeakerDiarizer()
 
     @staticmethod
     def detect_hardware() -> dict[str, Any]:
@@ -231,6 +235,8 @@ class WhisperEngine:
         compute_type: str = "auto",
         beam_size: int = 5,
         vad_filter: bool = True,
+        diarization_enabled: bool = False,
+        diarization_speakers: int = 0,
         on_status: Callable[[str], None] | None = None,
         on_progress: Callable[[float, str], None] | None = None,
     ) -> dict[str, Any]:
@@ -262,6 +268,7 @@ class WhisperEngine:
                 beam_size=max(1, int(beam_size)),
                 vad_filter=bool(vad_filter),
                 vad_parameters={"min_silence_duration_ms": 450},
+                word_timestamps=bool(diarization_enabled),
             )
 
             total_dur = float(getattr(info, "duration", 0.0) or 0.0)
@@ -277,17 +284,24 @@ class WhisperEngine:
                 seg_text = (seg.text or "").strip()
                 if not seg_text:
                     continue
-                segs.append(
-                    {
-                        "start": round(float(seg.start), 2),
-                        "end": round(float(seg.end), 2),
-                        "text": seg_text,
-                    }
-                )
-                parts.append(seg_text)
+                if diarization_enabled:
+                    sub_segs = split_segment_by_words(
+                        seg.start, seg.end, seg_text, getattr(seg, "words", None)
+                    )
+                    segs.extend(sub_segs)
+                    parts.extend(s["text"] for s in sub_segs)
+                else:
+                    segs.append(
+                        {
+                            "start": round(float(seg.start), 2),
+                            "end": round(float(seg.end), 2),
+                            "text": seg_text,
+                        }
+                    )
+                    parts.append(seg_text)
                 if on_progress:
                     pct = (
-                        min(0.99, float(seg.end) / total_dur)
+                        min(0.95 if diarization_enabled else 0.99, float(seg.end) / total_dur)
                         if total_dur > 0
                         else 0.5
                     )
@@ -311,10 +325,25 @@ class WhisperEngine:
                 else:
                     raise
 
-        full_text = " ".join(text_parts).strip()
+        if self._cancel_event.is_set():
+            raise RuntimeError("Расшифровка отменена")
+
+        speakers: dict[str, str] = {}
+        if diarization_enabled and segments:
+            segments, speakers = self._diarizer.diarize(
+                audio_array,
+                segments,
+                num_speakers=int(diarization_speakers or 0),
+                on_status=on_status,
+            )
+            full_text = format_transcript_with_speakers(segments, speakers)
+        else:
+            full_text = " ".join(text_parts).strip()
+
         return {
             "text": full_text,
             "segments": segments,
+            "speakers": speakers,
             "language": detected_lang,
             "language_probability": round(lang_prob, 3),
             "duration": round(total_duration, 2),
