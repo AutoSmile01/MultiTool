@@ -1,0 +1,43 @@
+/* @name: Obsidian Mono */
+/* @category: standard */
+/* @desc: Строгий графитовый монохром без лишних цветов */
+
+:root {
+  --bg-app: #09090b;
+  --bg-sidebar: #0e0e11;
+  --bg-surface: #141418;
+  --bg-surface-hover: #1c1c22;
+  --bg-elevated: #18181d;
+  --bg-input: #0c0c0f;
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  --accent: #e4e4e7;
+  --accent-hover: #ffffff;
+  --accent-soft: rgba(255, 255, 255, 0.1);
+  --accent-glow: rgba(255, 255, 255, 0.22);
+
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, 0.14);
+  --warning: #fbbf24;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
+  --wave-color: #e4e4e7;
+  --wave-idle: rgba(255, 255, 255, 0.18);
+}
+
+.btn-primary {
+  color: #09090b !important;
+}

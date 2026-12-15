@@ -1,0 +1,126 @@
+/* @name: Детройт */
+/* @category: style */
+/* @desc: CyberLife HUD: светло-серебристая геометрия, стекло и синий акцент андроида */
+
+:root {
+  --bg-app: #cfd8e3;
+  --bg-sidebar: rgba(235, 241, 248, 0.78);
+  --bg-surface: rgba(247, 250, 253, 0.84);
+  --bg-surface-hover: rgba(255, 255, 255, 0.94);
+  --bg-elevated: rgba(244, 248, 252, 0.96);
+  --bg-input: rgba(255, 255, 255, 0.82);
+
+  --border-subtle: rgba(23, 110, 184, 0.22);
+  --border-strong: rgba(23, 110, 184, 0.55);
+
+  --text-primary: #101d2c;
+  --text-secondary: #344e69;
+  --text-muted: #5d7894;
+
+  --accent: #1875c4;
+  --accent-hover: #0f5fa3;
+  --accent-soft: rgba(24, 117, 196, 0.14);
+  --accent-glow: rgba(24, 117, 196, 0.35);
+
+  --danger: #d9462f;
+  --danger-soft: rgba(217, 70, 47, 0.14);
+  --success: #1875c4;
+  --success-soft: rgba(24, 117, 196, 0.15);
+  --warning: #d97706;
+
+  --radius-sm: 2px;
+  --radius-md: 2px;
+  --radius-lg: 3px;
+  --radius-pill: 3px;
+
+  --shadow-modal: 0 18px 46px rgba(15, 36, 62, 0.22);
+  --wave-color: #1875c4;
+  --wave-idle: rgba(24, 117, 196, 0.25);
+}
+
+/* Iconic Detroit flowchart geometric polygonal facets + crosshair grid */
+.app-shell {
+  background:
+    linear-gradient(125deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 42%),
+    linear-gradient(235deg, rgba(24, 117, 196, 0.12) 0%, transparent 48%),
+    radial-gradient(rgba(24, 117, 196, 0.18) 1px, transparent 1px),
+    linear-gradient(160deg, #dde4ec 0%, #c6d2df 55%, #b8c6d6 100%);
+  background-size: 100% 100%, 100% 100%, 44px 44px, 100% 100%;
+}
+
+.main-area {
+  background: transparent;
+}
+
+.sidebar {
+  backdrop-filter: blur(14px);
+  border-right: 1px solid rgba(24, 117, 196, 0.28);
+}
+
+.transcript-header {
+  border-bottom: 1.5px solid rgba(16, 29, 44, 0.22);
+}
+
+.transcript-title-input {
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: #0e1c2b;
+}
+
+/* CyberLife frosted card with crisp architectural top bar & corner accent */
+.transcript-surface {
+  backdrop-filter: blur(14px);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(237, 244, 251, 0.82) 100%);
+  border: 1px solid rgba(24, 117, 196, 0.28);
+  border-left: 3px solid #1875c4;
+  box-shadow: 0 12px 32px rgba(16, 39, 66, 0.1);
+}
+
+.floating-dock {
+  border-radius: 3px;
+  backdrop-filter: blur(16px);
+  background: rgba(246, 250, 254, 0.9);
+  border: 1px solid rgba(24, 117, 196, 0.4);
+  border-left: 4px solid #1875c4;
+  box-shadow: 0 12px 28px rgba(16, 39, 66, 0.16);
+}
+
+.btn-primary {
+  background: linear-gradient(90deg, #105591 0%, #1d82d4 100%);
+  color: #ffffff !important;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+}
+
+.btn-secondary {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(24, 117, 196, 0.35);
+  color: #102438;
+}
+
+.history-item.active {
+  background: linear-gradient(90deg, #105591 0%, #1d82d4 100%);
+  border-color: #105591;
+}
+
+.history-item.active .history-item-title,
+.history-item.active .history-item-meta,
+.history-item.active .history-item-icon {
+  color: #ffffff !important;
+}
+
+.meta-pill {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(24, 117, 196, 0.35);
+  color: #145b99;
+}
+
+.btn-record-main {
+  background: #ffffff;
+  border-color: #1875c4;
+}
+
+.modal-window {
+  background: rgba(242, 247, 252, 0.96);
+  border-color: rgba(24, 117, 196, 0.42);
+}

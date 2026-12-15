@@ -1,0 +1,83 @@
+/* @name: Fox */
+/* @category: style */
+/* @desc: Тёплая оранжево-лисья палитра: эспрессо-уголь, рыжий огонь и мягкий кремовый текст */
+
+:root {
+  --bg-app: #110c0a;
+  --bg-sidebar: #17100d;
+  --bg-surface: #1e1511;
+  --bg-surface-hover: #291c16;
+  --bg-elevated: #241914;
+  --bg-input: #140e0b;
+
+  --border-subtle: rgba(251, 146, 60, 0.18);
+  --border-strong: rgba(251, 146, 60, 0.42);
+
+  --text-primary: #fef6ee;
+  --text-secondary: #e2c1a8;
+  --text-muted: #9c7962;
+
+  --accent: #f97316;
+  --accent-hover: #ea580c;
+  --accent-soft: rgba(249, 115, 22, 0.16);
+  --accent-glow: rgba(249, 115, 22, 0.42);
+
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.16);
+  --success: #fb923c;
+  --success-soft: rgba(251, 146, 60, 0.16);
+  --warning: #fbbf24;
+
+  --radius-sm: 9px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
+
+  --shadow-modal: 0 24px 60px rgba(8, 4, 2, 0.68);
+  --wave-color: #fb923c;
+  --wave-idle: rgba(251, 146, 60, 0.24);
+}
+
+.app-shell {
+  background:
+    radial-gradient(circle at 82% 8%, rgba(249, 115, 22, 0.14) 0%, transparent 42%),
+    radial-gradient(circle at 12% 92%, rgba(234, 88, 12, 0.10) 0%, transparent 40%),
+    linear-gradient(165deg, #150f0c 0%, #0e0a08 100%);
+}
+
+.main-area {
+  background: transparent;
+}
+
+.transcript-surface {
+  background: linear-gradient(180deg, rgba(36, 25, 19, 0.92) 0%, rgba(24, 17, 13, 0.96) 100%);
+  border: 1px solid rgba(251, 146, 60, 0.24);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+}
+
+.floating-dock {
+  background: linear-gradient(180deg, rgba(38, 26, 20, 0.96) 0%, rgba(24, 16, 12, 0.98) 100%);
+  border: 1px solid rgba(251, 146, 60, 0.36);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 0 24px rgba(249, 115, 22, 0.12);
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #fb923c 0%, #ea580c 100%);
+  color: #160c07 !important;
+  font-weight: 600;
+}
+
+.btn-primary:hover {
+  background: linear-gradient(135deg, #fdba74 0%, #f97316 100%);
+}
+
+.history-item.active {
+  background: rgba(249, 115, 22, 0.14);
+  border-color: rgba(249, 115, 22, 0.45);
+}
+
+.meta-pill {
+  color: #fdba74;
+  border-color: rgba(251, 146, 60, 0.3);
+  background: rgba(249, 115, 22, 0.08);
+}

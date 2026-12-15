@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import wave
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+
+
+def decode_audio_16k(audio_path: str | Path) -> np.ndarray:
+    """Decode any audio/video file to 16kHz mono float32 without relying on PyAV's removed metadata_errors arg."""
+    path = Path(audio_path)
+
+    # Fast path for our own 16kHz mono 16-bit PCM recordings
+    if path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(path), "rb") as wf:
+                if (
+                    wf.getnchannels() == 1
+                    and wf.getsampwidth() == 2
+                    and wf.getframerate() == 16000
+                ):
+                    raw = wf.readframes(wf.getnframes())
+                    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        except Exception:
+            pass
+
+    # Universal path via PyAV (supports mp3, wav, ogg, flac, m4a, mp4, mkv, webm, etc.)
+    import av
+
+    resampler = av.audio.resampler.AudioResampler(
+        format="s16", layout="mono", rate=16000
+    )
+    chunks: list[np.ndarray] = []
+
+    with av.open(str(path)) as container:
+        audio_streams = [s for s in container.streams if s.type == "audio"]
+        if not audio_streams:
+            raise RuntimeError("В файле не найдена аудиодорожка")
+        stream = audio_streams[0]
+        for frame in container.decode(stream):
+            resampled = resampler.resample(frame)
+            if not isinstance(resampled, list):
+                resampled = [resampled]
+            for rf in resampled:
+                arr = rf.to_ndarray()
+                chunks.append(arr.reshape(-1))
+
+        # Flush resampler
+        flushed = resampler.resample(None)
+        if flushed:
+            if not isinstance(flushed, list):
+                flushed = [flushed]
+            for rf in flushed:
+                arr = rf.to_ndarray()
+                chunks.append(arr.reshape(-1))
+
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+
+    pcm16 = np.concatenate(chunks)
+    return pcm16.astype(np.float32) / 32768.0
+
+
+def register_cuda_dlls() -> None:
+    """Expose pip-installed nvidia-cublas-cu12 and nvidia-cudnn-cu12 DLLs on Windows."""
+    if os.name != "nt":
+        return
+
+    candidates: list[Path] = []
+    for base in sys.path:
+        if not base:
+            continue
+        p = Path(base)
+        for sub in ("nvidia/cublas/bin", "nvidia/cudnn/bin", "nvidia/cuda_nvrtc/bin"):
+            d = p / sub
+            if d.is_dir():
+                candidates.append(d)
+
+    # Also check .venv directly relative to sys.prefix and executable
+    for root_dir in (Path(sys.prefix), Path(sys.executable).resolve().parent.parent):
+        venv_site = root_dir / "Lib" / "site-packages"
+        for sub in ("nvidia/cublas/bin", "nvidia/cudnn/bin", "nvidia/cuda_nvrtc/bin"):
+            d = venv_site / sub
+            if d.is_dir() and d not in candidates:
+                candidates.append(d)
+
+    path_entries = os.environ.get("PATH", "").split(os.pathsep)
+    for d in candidates:
+        d_str = str(d)
+        try:
+            os.add_dll_directory(d_str)
+        except Exception:
+            pass
+        if d_str not in path_entries:
+            path_entries.insert(0, d_str)
+    os.environ["PATH"] = os.pathsep.join(path_entries)
+
+
+AVAILABLE_MODELS = [
+    {
+        "id": "large-v3-turbo",
+        "label": "Large v3 Turbo",
+        "desc": "Баланс скорости и точности (~1.6 ГБ)",
+    },
+    {
+        "id": "large-v3",
+        "label": "Large v3",
+        "desc": "Максимальная точность (~3.1 ГБ)",
+    },
+    {
+        "id": "medium",
+        "label": "Medium",
+        "desc": "Средняя (~1.5 ГБ)",
+    },
+    {
+        "id": "small",
+        "label": "Small",
+        "desc": "Быстрая (~480 МБ)",
+    },
+    {
+        "id": "base",
+        "label": "Base",
+        "desc": "Минимальная (~145 МБ)",
+    },
+]
+
+
+class WhisperEngine:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._infer_lock = threading.Lock()
+        self._model: Any = None
+        self._loaded_key: tuple[str, str, str] | None = None
+        self._cancel_event = threading.Event()
+
+    @staticmethod
+    def detect_hardware() -> dict[str, Any]:
+        cuda_count = 0
+        try:
+            import ctranslate2
+
+            cuda_count = ctranslate2.get_cuda_device_count()
+        except Exception:
+            cuda_count = 0
+        return {
+            "cuda_available": cuda_count > 0,
+            "cuda_devices": cuda_count,
+            "recommended_device": "cuda" if cuda_count > 0 else "cpu",
+        }
+
+    def _resolve_device_and_compute(
+        self, device: str, compute_type: str
+    ) -> tuple[str, str]:
+        hw = self.detect_hardware()
+        resolved_device = device
+        if resolved_device == "auto":
+            resolved_device = "cuda" if hw["cuda_available"] else "cpu"
+        elif resolved_device == "cuda" and not hw["cuda_available"]:
+            resolved_device = "cpu"
+
+        resolved_compute = compute_type
+        if resolved_compute == "auto":
+            resolved_compute = "float16" if resolved_device == "cuda" else "int8"
+        elif resolved_device == "cpu" and resolved_compute == "float16":
+            resolved_compute = "int8"
+
+        return resolved_device, resolved_compute
+
+    def _ensure_model(
+        self,
+        model_name: str,
+        device: str,
+        compute_type: str,
+        on_status: Callable[[str], None] | None = None,
+    ) -> tuple[Any, str, str]:
+        resolved_device, resolved_compute = self._resolve_device_and_compute(
+            device, compute_type
+        )
+        key = (model_name, resolved_device, resolved_compute)
+        with self._lock:
+            if self._model is not None and self._loaded_key == key:
+                return self._model, resolved_device, resolved_compute
+
+            if on_status:
+                on_status(
+                    f"Загрузка модели {model_name} ({resolved_device.upper()}, {resolved_compute})..."
+                )
+
+            from faster_whisper import WhisperModel
+
+            try:
+                model = WhisperModel(
+                    model_name,
+                    device=resolved_device,
+                    compute_type=resolved_compute,
+                )
+            except Exception as exc:
+                # Fallback to CPU if CUDA runtime fails unexpectedly
+                if resolved_device == "cuda":
+                    if on_status:
+                        on_status(f"CUDA недоступна ({exc}), переключаюсь на CPU...")
+                    resolved_device = "cpu"
+                    resolved_compute = "int8"
+                    key = (model_name, resolved_device, resolved_compute)
+                    model = WhisperModel(
+                        model_name,
+                        device=resolved_device,
+                        compute_type=resolved_compute,
+                    )
+                else:
+                    raise
+
+            self._model = model
+            self._loaded_key = key
+            return self._model, resolved_device, resolved_compute
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def transcribe(
+        self,
+        audio_path: str | Path,
+        *,
+        model_name: str = "large-v3-turbo",
+        language: str = "auto",
+        device: str = "auto",
+        compute_type: str = "auto",
+        beam_size: int = 5,
+        vad_filter: bool = True,
+        on_status: Callable[[str], None] | None = None,
+        on_progress: Callable[[float, str], None] | None = None,
+    ) -> dict[str, Any]:
+        self._cancel_event.clear()
+        model, used_device, used_compute = self._ensure_model(
+            model_name, device, compute_type, on_status=on_status
+        )
+        if self._cancel_event.is_set():
+            raise RuntimeError("Расшифровка отменена")
+
+        if on_status:
+            on_status("Декодирование аудио...")
+
+        audio_array = decode_audio_16k(audio_path)
+        if self._cancel_event.is_set():
+            raise RuntimeError("Расшифровка отменена")
+        if audio_array.size == 0:
+            raise RuntimeError("Аудиодорожка пуста")
+
+        if on_status:
+            on_status("Расшифровка аудио...")
+
+        lang_arg = None if not language or language == "auto" else language
+
+        def _run_inference(active_model: Any) -> tuple[list[dict[str, Any]], list[str], float, str, float]:
+            segments_iter, info = active_model.transcribe(
+                audio_array,
+                language=lang_arg,
+                beam_size=max(1, int(beam_size)),
+                vad_filter=bool(vad_filter),
+                vad_parameters={"min_silence_duration_ms": 450},
+            )
+
+            total_dur = float(getattr(info, "duration", 0.0) or 0.0)
+            det_lang = str(getattr(info, "language", "") or "")
+            l_prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+
+            segs: list[dict[str, Any]] = []
+            parts: list[str] = []
+
+            for seg in segments_iter:
+                if self._cancel_event.is_set():
+                    raise RuntimeError("Расшифровка отменена")
+                seg_text = (seg.text or "").strip()
+                if not seg_text:
+                    continue
+                segs.append(
+                    {
+                        "start": round(float(seg.start), 2),
+                        "end": round(float(seg.end), 2),
+                        "text": seg_text,
+                    }
+                )
+                parts.append(seg_text)
+                if on_progress:
+                    pct = (
+                        min(0.99, float(seg.end) / total_dur)
+                        if total_dur > 0
+                        else 0.5
+                    )
+                    on_progress(pct, " ".join(parts))
+
+            return segs, parts, total_dur, det_lang, l_prob
+
+        with self._infer_lock:
+            try:
+                segments, text_parts, total_duration, detected_lang, lang_prob = _run_inference(model)
+            except Exception as exc:
+                if self._cancel_event.is_set():
+                    raise
+                if used_device == "cuda":
+                    if on_status:
+                        on_status(f"Ошибка CUDA ({exc}), переключаюсь на CPU...")
+                    model, used_device, used_compute = self._ensure_model(
+                        model_name, "cpu", "int8", on_status=on_status
+                    )
+                    segments, text_parts, total_duration, detected_lang, lang_prob = _run_inference(model)
+                else:
+                    raise
+
+        full_text = " ".join(text_parts).strip()
+        return {
+            "text": full_text,
+            "segments": segments,
+            "language": detected_lang,
+            "language_probability": round(lang_prob, 3),
+            "duration": round(total_duration, 2),
+            "model": model_name,
+            "device": used_device,
+            "compute_type": used_compute,
+        }
+
+    def transcribe_live_chunk(
+        self,
+        audio_array: np.ndarray,
+        *,
+        model_name: str = "large-v3-turbo",
+        language: str = "auto",
+        device: str = "auto",
+        compute_type: str = "auto",
+        vad_filter: bool = True,
+        stop_event: threading.Event | None = None,
+        on_status: Callable[[str], None] | None = None,
+    ) -> str:
+        """Fast non-blocking preview transcription during active microphone recording."""
+        if audio_array.size < 8000:  # < 0.5s
+            return ""
+        # Skip if final transcription is currently holding the inference lock
+        if not self._infer_lock.acquire(blocking=False):
+            return ""
+        try:
+            model, _, _ = self._ensure_model(
+                model_name, device, compute_type, on_status=on_status
+            )
+            if stop_event is not None and stop_event.is_set():
+                return ""
+            lang_arg = None if not language or language == "auto" else language
+            segments_iter, _ = model.transcribe(
+                audio_array,
+                language=lang_arg,
+                beam_size=1,
+                vad_filter=bool(vad_filter),
+                vad_parameters={"min_silence_duration_ms": 400},
+                condition_on_previous_text=False,
+            )
+            parts = []
+            for seg in segments_iter:
+                if stop_event is not None and stop_event.is_set():
+                    return ""
+                t = (seg.text or "").strip()
+                if t:
+                    parts.append(t)
+            return " ".join(parts).strip()
+        finally:
+            self._infer_lock.release()

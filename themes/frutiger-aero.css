@@ -1,0 +1,177 @@
+/* @name: Frutiger Aero */
+/* @category: style */
+/* @desc: Aqua Vista Edition: пейзаж с холмами и солнцем, мыльные пузыри и глянцевое стекло */
+
+:root {
+  --bg-app: #1898eb;
+  --bg-sidebar: rgba(255, 255, 255, 0.42);
+  --bg-surface: rgba(255, 255, 255, 0.84);
+  --bg-surface-hover: rgba(255, 255, 255, 0.94);
+  --bg-elevated: rgba(242, 251, 255, 0.96);
+  --bg-input: rgba(255, 255, 255, 0.88);
+
+  --border-subtle: rgba(16, 104, 174, 0.34);
+  --border-strong: rgba(255, 255, 255, 0.96);
+
+  --text-primary: #04223b;
+  --text-secondary: #154569;
+  --text-muted: #2d5e84;
+
+  --accent: #0e8cf4;
+  --accent-hover: #0570cc;
+  --accent-soft: rgba(14, 140, 244, 0.16);
+  --accent-glow: rgba(92, 230, 141, 0.55);
+
+  --danger: #d92d20;
+  --danger-soft: rgba(217, 45, 32, 0.14);
+  --success: #16a34a;
+  --success-soft: rgba(22, 163, 74, 0.18);
+  --warning: #d97706;
+
+  --radius-sm: 9px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
+
+  --shadow-modal: 0 0 0 1px rgba(4, 72, 132, 0.44), 0 18px 40px rgba(2, 44, 92, 0.32);
+  --wave-color: #16a34a;
+  --wave-idle: rgba(6, 52, 92, 0.24);
+
+  --aero-scene-svg: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%201600%20900'%20preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient%20id='r1'%20x1='0%25'%20y1='45%25'%20x2='100%25'%20y2='16%25'%3E%3Cstop%20offset='0%25'%20stop-color='%23b8f4ff'%20stop-opacity='0.46'/%3E%3Cstop%20offset='50%25'%20stop-color='%23dcfeff'%20stop-opacity='0.58'/%3E%3Cstop%20offset='100%25'%20stop-color='%23b8f4ff'%20stop-opacity='0.46'/%3E%3C/linearGradient%3E%3ClinearGradient%20id='r2'%20x1='0%25'%20y1='58%25'%20x2='100%25'%20y2='28%25'%3E%3Cstop%20offset='0%25'%20stop-color='%2368ecdc'%20stop-opacity='0.38'/%3E%3Cstop%20offset='55%25'%20stop-color='%239ef8f0'%20stop-opacity='0.48'/%3E%3Cstop%20offset='100%25'%20stop-color='%2368ecdc'%20stop-opacity='0.38'/%3E%3C/linearGradient%3E%3ClinearGradient%20id='h1'%20x1='0%25'%20y1='0%25'%20x2='0%25'%20y2='100%25'%3E%3Cstop%20offset='0%25'%20stop-color='%2378efa4'%20stop-opacity='0.82'/%3E%3Cstop%20offset='100%25'%20stop-color='%232cd176'%20stop-opacity='0.94'/%3E%3C/linearGradient%3E%3ClinearGradient%20id='h2'%20x1='0%25'%20y1='0%25'%20x2='0%25'%20y2='100%25'%3E%3Cstop%20offset='0%25'%20stop-color='%234ee688'%20stop-opacity='0.92'/%3E%3Cstop%20offset='100%25'%20stop-color='%2318bf63'%20stop-opacity='0.98'/%3E%3C/linearGradient%3E%3CradialGradient%20id='sun'%20cx='84%25'%20cy='10%25'%20r='22%25'%3E%3Cstop%20offset='0%25'%20stop-color='%23ffffff'%20stop-opacity='0.88'/%3E%3Cstop%20offset='38%25'%20stop-color='%23ffffff'%20stop-opacity='0.24'/%3E%3Cstop%20offset='100%25'%20stop-color='%23ffffff'%20stop-opacity='0'/%3E%3C/radialGradient%3E%3CradialGradient%20id='bk'%20cx='50%25'%20cy='50%25'%20r='50%25'%3E%3Cstop%20offset='0%25'%20stop-color='%23ffffff'%20stop-opacity='0.36'/%3E%3Cstop%20offset='65%25'%20stop-color='%23ffffff'%20stop-opacity='0.08'/%3E%3Cstop%20offset='100%25'%20stop-color='%23ffffff'%20stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Cpath%20d='M-10%20278%20C%20310%20218,%20560%20326,%20848%20272%20C%201110%20222,%201278%20118,%201610%20106%20L%201610%20228%20C%201295%20240,%201126%20346,%20842%20396%20C%20556%20446,%20304%20338,%20-10%20384%20Z'%20fill='url(%23r1)'/%3E%3Cpath%20d='M-10%20278%20C%20310%20218,%20560%20326,%20848%20272%20C%201110%20222,%201278%20118,%201610%20106'%20fill='none'%20stroke='%23ffffff'%20stroke-opacity='0.82'%20stroke-width='1.6'/%3E%3Cpath%20d='M-10%20434%20C%20330%20378,%20622%20468,%20926%20402%20C%201170%20348,%201340%20250,%201610%20232%20L%201610%20324%20C%201348%20344,%201178%20444,%20920%20498%20C%20618%20562,%20326%20474,%20-10%20524%20Z'%20fill='url(%23r2)'/%3E%3Crect%20width='1600'%20height='900'%20fill='url(%23sun)'/%3E%3Cellipse%20cx='1264'%20cy='218'%20rx='36'%20ry='42'%20fill='url(%23bk)'/%3E%3Cellipse%20cx='1452'%20cy='96'%20rx='54'%20ry='64'%20fill='url(%23bk)'/%3E%3Cellipse%20cx='164'%20cy='406'%20rx='46'%20ry='54'%20fill='url(%23bk)'/%3E%3Cpath%20d='M-10%20726%20C%20330%20684,%20680%20740,%201020%20696%20C%201265%20664,%201445%20648,%201610%20694%20L%201610%20905%20L%20-10%20905%20Z'%20fill='url(%23h1)'/%3E%3Cpath%20d='M-10%20752%20C%20350%20714,%20700%20766,%201045%20718%20C%201280%20684,%201455%20692,%201610%20736%20L%201610%20905%20L%20-10%20905%20Z'%20fill='url(%23h2)'/%3E%3Cpath%20d='M-10%20752%20C%20350%20714,%20700%20766,%201045%20718%20C%201280%20684,%201455%20692,%201610%20736'%20fill='none'%20stroke='%23ffffff'%20stroke-opacity='0.94'%20stroke-width='2'/%3E%3C/svg%3E");
+  --aero-bubble-svg: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20128%20128'%3E%3Cdefs%3E%3CradialGradient%20id='fresnel'%20cx='50%25'%20cy='50%25'%20r='50%25'%3E%3Cstop%20offset='0%25'%20stop-color='%23ffffff'%20stop-opacity='0'/%3E%3Cstop%20offset='72%25'%20stop-color='%23e6f9ff'%20stop-opacity='0.10'/%3E%3Cstop%20offset='92%25'%20stop-color='%23ffffff'%20stop-opacity='0.48'/%3E%3Cstop%20offset='97%25'%20stop-color='%23ffffff'%20stop-opacity='0.82'/%3E%3Cstop%20offset='100%25'%20stop-color='%23ffffff'%20stop-opacity='0.05'/%3E%3C/radialGradient%3E%3CradialGradient%20id='iridL'%20cx='24%25'%20cy='70%25'%20r='50%25'%3E%3Cstop%20offset='0%25'%20stop-color='%23d6b4ff'%20stop-opacity='0.36'/%3E%3Cstop%20offset='100%25'%20stop-color='%23ffffff'%20stop-opacity='0'/%3E%3C/radialGradient%3E%3CradialGradient%20id='iridR'%20cx='78%25'%20cy='64%25'%20r='48%25'%3E%3Cstop%20offset='0%25'%20stop-color='%238effea'%20stop-opacity='0.34'/%3E%3Cstop%20offset='100%25'%20stop-color='%23ffffff'%20stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle%20cx='64'%20cy='64'%20r='60'%20fill='url(%23fresnel)'/%3E%3Ccircle%20cx='64'%20cy='64'%20r='60'%20fill='url(%23iridL)'/%3E%3Ccircle%20cx='64'%20cy='64'%20r='60'%20fill='url(%23iridR)'/%3E%3Cellipse%20cx='40'%20cy='33'%20rx='14'%20ry='8'%20transform='rotate(-38%2040%2033)'%20fill='%23ffffff'%20fill-opacity='0.82'/%3E%3Cellipse%20cx='88'%20cy='92'%20rx='8'%20ry='4'%20transform='rotate(-40%2088%2092)'%20fill='%23e8fffb'%20fill-opacity='0.52'/%3E%3Ccircle%20cx='64'%20cy='64'%20r='59.5'%20fill='none'%20stroke='%23ffffff'%20stroke-opacity='0.85'%20stroke-width='1.5'/%3E%3C/svg%3E");
+}
+
+.app-shell {
+  position: relative;
+  background:
+    var(--aero-scene-svg),
+    linear-gradient(180deg, #0e8cf4 0%, #24affb 26%, #6ad8ff 54%, #c4f4ff 71%, #e8fcff 79%, #5ce68d 87%, #1cc464 100%);
+  background-size: 100% 100%, 100% 100%;
+  background-repeat: no-repeat;
+}
+
+.main-area {
+  background: transparent;
+}
+
+/* Floating soap bubbles on the Aqua Vista background */
+.main-area::before,
+.main-area::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  background-image: var(--aero-bubble-svg);
+  background-size: contain;
+  background-repeat: no-repeat;
+  z-index: 0;
+  opacity: 0.88;
+}
+
+.main-area::before {
+  width: 112px;
+  height: 112px;
+  top: 26px;
+  right: 34px;
+}
+
+.main-area::after {
+  width: 74px;
+  height: 74px;
+  bottom: 92px;
+  left: 36px;
+}
+
+.workspace-column,
+.floating-dock-wrap {
+  position: relative;
+  z-index: 1;
+}
+
+.sidebar {
+  backdrop-filter: blur(16px) saturate(165%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.66) 0%, rgba(215, 244, 255, 0.56) 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 1px 0 0 rgba(4, 72, 132, 0.28);
+}
+
+.transcript-header {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.55);
+}
+
+.transcript-header .transcript-title-input {
+  color: #ffffff;
+  text-shadow: 0 2px 8px rgba(4, 52, 98, 0.45);
+}
+
+.transcript-header .transcript-title-input:focus {
+  color: var(--text-primary);
+  text-shadow: none;
+}
+
+.transcript-header .transcript-meta {
+  color: rgba(255, 255, 255, 0.94);
+  text-shadow: 0 1px 3px rgba(4, 52, 98, 0.4);
+}
+
+.transcript-surface {
+  backdrop-filter: blur(16px) saturate(160%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(238, 250, 255, 0.84) 55%, rgba(224, 245, 255, 0.88) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 0 0 1px rgba(4, 72, 132, 0.36),
+    inset 0 1px 0 #ffffff,
+    0 12px 30px rgba(3, 56, 112, 0.22);
+}
+
+.sheet-status-row {
+  padding: 6px 14px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(10px);
+  color: #042c4c;
+  font-weight: 500;
+}
+
+.floating-dock {
+  backdrop-filter: blur(18px) saturate(165%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(226, 246, 255, 0.86) 48%, rgba(190, 232, 255, 0.88) 50%, rgba(226, 247, 255, 0.93) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 0 0 1px rgba(4, 72, 132, 0.42),
+    inset 0 1px 0 #ffffff,
+    0 14px 32px rgba(2, 44, 92, 0.30);
+}
+
+/* Classic Vista Gel Buttons */
+.btn-primary {
+  background: linear-gradient(180deg, #8af266 0%, #3ac428 48%, #229e16 50%, #48d636 100%);
+  border: 1px solid #167a12;
+  color: #ffffff !important;
+  text-shadow: 0 1px 2px rgba(0, 55, 0, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 3px 10px rgba(18, 92, 24, 0.25);
+}
+
+.btn-secondary {
+  background: linear-gradient(180deg, #ffffff 0%, #e4f4fe 48%, #bce4fc 50%, #dcf1fe 100%);
+  border-color: #1a78be;
+  color: #043764;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.btn-record-main {
+  background: linear-gradient(180deg, #98f073 0%, #39ba26 48%, #219614 50%, #53d93f 100%);
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1px #157510, inset 0 2px 2px rgba(255, 255, 255, 0.85), 0 6px 14px rgba(14, 70, 35, 0.3);
+}
+
+.rec-core {
+  background: #ffffff;
+}
+
+.modal-window {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(232, 247, 255, 0.93) 100%);
+  backdrop-filter: blur(18px) saturate(165%);
+  border: 1px solid #ffffff;
+  box-shadow: 0 0 0 1px rgba(4, 72, 132, 0.44), 0 20px 48px rgba(2, 44, 92, 0.34);
+}

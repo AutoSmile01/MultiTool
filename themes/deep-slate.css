@@ -1,0 +1,39 @@
+/* @name: Deep Slate */
+/* @category: standard */
+/* @desc: Базовый тёмно-синий минимализм с кобальтовым акцентом */
+
+:root {
+  --bg-app: #080c14;
+  --bg-sidebar: #0b111d;
+  --bg-surface: #0f1624;
+  --bg-surface-hover: #151f33;
+  --bg-elevated: #141d2e;
+  --bg-input: #0a101b;
+
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --border-strong: rgba(148, 163, 184, 0.22);
+
+  --text-primary: #eef2f8;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-glow: rgba(59, 130, 246, 0.35);
+
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.14);
+  --warning: #f59e0b;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.55);
+  --wave-color: #3b82f6;
+  --wave-idle: rgba(148, 163, 184, 0.22);
+}

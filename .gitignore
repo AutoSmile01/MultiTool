@@ -1,0 +1,28 @@
+# Compiled binaries & release archives
+*.exe
+*.dll
+*.pdb
+build/
+dist/
+*.zip
+
+# Virtual environments & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Runtime app data, recordings & user transcripts
+data/
+transcripts/
+fonts/
+
+# Logs, OS & IDE files
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

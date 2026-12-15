@@ -1,0 +1,17 @@
+[project]
+name = "voice-transcriber"
+version = "0.1.0"
+description = "Local desktop voice and audio transcriber powered by faster-whisper"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "faster-whisper>=1.1.0",
+    "pywebview>=5.3",
+    "sounddevice>=0.5.1",
+    "numpy>=1.26.0",
+    "nvidia-cublas-cu12",
+    "nvidia-cudnn-cu12",
+    "pynput>=1.7.7",
+]
+
+[tool.uv]
+required-environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
