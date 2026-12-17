@@ -1873,6 +1873,17 @@ body.settings-only .modal-header {
 /* ==================================================================
    RenderQueue Tool Specific Styles
    ================================================================== */
+#view-render .transcript-header {
+  align-items: center;
+  padding: 14px 24px;
+}
+
+#view-render .transcript-surface {
+  flex: none;
+  min-height: auto;
+  height: auto;
+}
+
 .header-title-block {
   min-width: 0;
   display: flex;
@@ -1972,6 +1983,7 @@ body.settings-only .modal-header {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  flex-shrink: 0;
 }
 
 .panel-card {
@@ -1979,6 +1991,7 @@ body.settings-only .modal-header {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  flex-shrink: 0;
 }
 
 .panel-head {
