@@ -17,8 +17,14 @@
   <div id="app" class="app-shell">
     <!-- Top Workspaces Bar (Blender-style) -->
     <header class="workspace-bar">
-      <nav id="workspace-tabs" class="workspace-tabs" aria-label="Пространства инструментов">
-        <button id="tab-tool-render" type="button" class="tool-tab active" data-tool="render" title="Очередь рендера Blender (Ctrl+1)">
+      <button id="btn-toggle-sidebar" type="button" class="btn-icon workspace-sidebar-toggle" title="Свернуть или развернуть боковую панель (Ctrl+B)" aria-label="Свернуть или развернуть боковую панель" aria-expanded="true" aria-controls="app-sidebar">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <line x1="9" y1="3" x2="9" y2="21" />
+        </svg>
+      </button>
+      <nav id="workspace-tabs" class="workspace-tabs" role="tablist" aria-label="Пространства инструментов">
+        <button id="tab-tool-render" type="button" role="tab" aria-selected="true" aria-controls="view-render" class="tool-tab active" data-tool="render" title="Очередь рендера Blender (Ctrl+1)">
           <svg class="tool-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="12 2 2 7 12 12 22 7 12 2" />
             <polyline points="2 17 12 22 22 17" />
@@ -28,7 +34,7 @@
           <span id="tab-dot-render" class="tool-tab-dot hidden"></span>
         </button>
 
-        <button id="tab-tool-transcriber" type="button" class="tool-tab" data-tool="transcriber" title="Расшифровка речи и аудио в текст (Ctrl+2)">
+        <button id="tab-tool-transcriber" type="button" role="tab" aria-selected="false" aria-controls="view-transcriber" class="tool-tab" data-tool="transcriber" title="Расшифровка речи и аудио в текст (Ctrl+2)">
           <svg class="tool-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
             <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
@@ -37,505 +43,1916 @@
           <span class="tool-tab-label">Аудио в текст</span>
           <span id="tab-dot-transcriber" class="tool-tab-dot hidden"></span>
         </button>
+
+        <button id="tab-tool-viewer" type="button" role="tab" aria-selected="false" aria-controls="view-viewer" class="tool-tab" data-tool="viewer" title="A/B сравнение кадров и Flipbook (Ctrl+3)">
+          <svg class="tool-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="12" y1="4" x2="12" y2="20" />
+            <polyline points="8 10 6 12 8 14" />
+            <polyline points="16 10 18 12 16 14" />
+          </svg>
+          <span class="tool-tab-label">Просмотр</span>
+        </button>
+
+        <button id="tab-tool-converter" type="button" role="tab" aria-selected="false" aria-controls="view-converter" class="tool-tab" data-tool="converter" title="Пакетный конвертер изображений, удаление фона и сборка видео (Ctrl+4)">
+          <svg class="tool-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+            <path d="M16 16h5v5" />
+          </svg>
+          <span class="tool-tab-label">Конвертер</span>
+          <span id="tab-dot-converter" class="tool-tab-dot hidden"></span>
+        </button>
+
+        <button id="tab-tool-upscaler" type="button" role="tab" aria-selected="false" aria-controls="view-upscaler" class="tool-tab" data-tool="upscaler" title="Локальный AI-апскейлер 2x / 4x на GPU (Ctrl+5)">
+          <svg class="tool-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9" />
+            <polyline points="9 21 3 21 3 15" />
+            <line x1="21" y1="3" x2="14" y2="10" />
+            <line x1="3" y1="21" x2="10" y2="14" />
+          </svg>
+          <span class="tool-tab-label">Апскейл</span>
+          <span id="tab-dot-upscaler" class="tool-tab-dot hidden"></span>
+        </button>
       </nav>
     </header>
 
-    <div class="app-body">
-    <!-- Unified Left Sidebar -->
-    <aside class="sidebar">
-      <!-- Sidebar Pane: RenderQueue -->
-      <div id="sidebar-render" class="sidebar-tool-pane">
-        <div class="sidebar-top">
-          <button id="btn-open-blend" class="btn btn-primary btn-full">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" />
-              <line x1="12" y1="3" x2="12" y2="15" />
-            </svg>
-            <span>Открыть .blend</span>
-          </button>
-
-          <div class="search-box">
-            <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
-            <input id="project-search" type="text" placeholder="Поиск проектов..." autocomplete="off" />
-          </div>
-        </div>
-
-        <div class="sidebar-section-label">
-          <span>Недавние проекты</span>
-          <span id="projects-count" class="badge-muted">0</span>
-        </div>
-
-        <div id="projects-list" class="history-list">
-          <div class="history-empty">Перетащи .blend файл или нажми «Открыть .blend»</div>
-        </div>
-      </div>
-
-      <!-- Sidebar Pane: Voice Transcriber -->
-      <div id="sidebar-transcriber" class="sidebar-tool-pane hidden">
-        <div class="sidebar-top">
-          <button id="btn-new-session" class="btn btn-primary btn-full" title="Очистить поле для новой записи">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="12" x2="12" y1="5" y2="19" />
-              <line x1="5" x2="19" y1="12" y2="12" />
-            </svg>
-            <span>Новая расшифровка</span>
-          </button>
-
-          <div class="search-box">
-            <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
-            <input id="history-search" type="text" placeholder="Поиск по истории..." autocomplete="off" />
-          </div>
-        </div>
-
-        <div class="sidebar-section-label">
-          <span>История</span>
-          <span id="history-count" class="badge-muted">0</span>
-        </div>
-
-        <div id="history-list" class="history-list"></div>
-      </div>
-
-      <!-- Shared Sidebar Footer -->
-      <div class="sidebar-footer">
-        <div id="blender-pill" class="hw-pill" title="Путь к Blender">
-          <span class="hw-dot"></span>
-          <span id="blender-pill-text">Blender...</span>
-        </div>
-        <div id="hw-indicator" class="hw-pill hidden" title="Устройство вычислений Whisper">
-          <span class="hw-dot"></span>
-          <span id="hw-label">Проверка GPU...</span>
-        </div>
-        <button id="btn-open-settings" class="btn-icon" title="Настройки">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-        </button>
-      </div>
-    </aside>
-
-    <!-- Main Content Area -->
-    <main class="main-area">
-      <!-- ============================================================ -->
-      <!-- VIEW 1: BLENDER RENDER QUEUE                                 -->
-      <!-- ============================================================ -->
-      <div id="view-render" class="tool-view">
-        <header class="transcript-header">
-          <div class="header-title-block">
-            <div id="project-title" class="project-title-text">Проект не выбран</div>
-            <div id="project-path-sub" class="project-path-sub">Выбери или перетащи .blend файл для загрузки сцен</div>
-          </div>
-
-          <div class="header-actions">
-            <span id="pill-blender-ver" class="meta-pill hidden">Blender</span>
-            <button id="pill-tg-status" class="meta-pill meta-pill-btn meta-pill-off" title="Настройки уведомлений Telegram">
-              TG: Выкл
-            </button>
-            <button id="btn-reload-project" class="btn btn-secondary btn-sm hidden" title="Перечитать сцены из .blend">
+    <div id="app-body" class="app-body">
+      <!-- Unified Left Sidebar -->
+      <aside id="app-sidebar" class="sidebar">
+        <!-- Sidebar Pane: RenderQueue -->
+        <div id="sidebar-render" class="sidebar-tool-pane">
+          <div class="sidebar-top">
+            <button id="btn-open-blend" type="button" class="btn btn-primary btn-full">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="23 4 23 10 17 10" />
-                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-              </svg>
-              <span>Обновить</span>
-            </button>
-          </div>
-        </header>
-
-        <div class="workspace-scroll">
-          <div id="shimmer-banner" class="shimmer-banner hidden">
-            <span class="shimmer-dot"></span>
-            <span id="shimmer-banner-text" class="shimmer-text">Читаю проект в Blender...</span>
-          </div>
-
-          <section id="empty-state" class="empty-state transcript-surface">
-            <div class="empty-icon-wrap">
-              <svg class="icon-xl accent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="12 2 2 7 12 12 22 7 12 2" />
-                <polyline points="2 17 12 22 22 17" />
-                <polyline points="2 12 12 17 22 12" />
-              </svg>
-            </div>
-            <h2>Последовательный рендер сцен Blender</h2>
-            <p>Перетащи сюда файл <code>.blend</code> или выбери его кнопкой ниже. Программа подтянет все сцены, их диапазоны кадров и настройки качества.</p>
-            <button id="btn-empty-open" class="btn btn-primary">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-              </svg>
-              <span>Выбрать .blend файл</span>
-            </button>
-          </section>
-
-          <div id="project-workspace" class="project-workspace hidden">
-            <section class="panel-card transcript-surface">
-              <div class="panel-head">
-                <div class="panel-head-left">
-                  <h3>Настройки качества рендера</h3>
-                  <label class="inline-switch">
-                    <label class="switch switch-sm">
-                      <input id="toggle-override-render" type="checkbox" checked />
-                      <span class="slider"></span>
-                    </label>
-                    <span id="override-state-label" class="setting-desc">Переопределять параметры проекта</span>
-                  </label>
-                </div>
-                <div class="inline-actions">
-                  <button id="btn-sync-from-blend" class="btn btn-ghost btn-sm" title="Подставить значения из активной сцены .blend">
-                    Взять из проекта
-                  </button>
-                </div>
-              </div>
-
-              <div id="quality-controls-grid" class="quality-grid">
-                <div class="q-item">
-                  <div class="q-label-row">
-                    <label for="range-samples">Сэмплы (Samples)</label>
-                    <input id="num-samples" class="num-mini" type="number" min="1" max="16384" value="128" />
-                  </div>
-                  <input id="range-samples" type="range" min="16" max="1024" step="16" value="128" />
-                  <div class="preset-chips">
-                    <button type="button" class="chip" data-samples="32">32</button>
-                    <button type="button" class="chip" data-samples="64">64</button>
-                    <button type="button" class="chip" data-samples="128">128</button>
-                    <button type="button" class="chip" data-samples="256">256</button>
-                    <button type="button" class="chip" data-samples="512">512</button>
-                    <button type="button" class="chip" data-samples="1024">1024</button>
-                  </div>
-                </div>
-
-                <div class="q-item">
-                  <div class="q-label-row">
-                    <label for="range-threshold">Noise Threshold</label>
-                    <div class="q-inline-right">
-                      <span id="val-threshold" class="range-val-inline">0.050</span>
-                      <label class="check-mini" title="Adaptive Sampling">
-                        <input id="chk-adaptive" type="checkbox" checked />
-                        <span>Adaptive</span>
-                      </label>
-                    </div>
-                  </div>
-                  <input id="range-threshold" type="range" min="0.001" max="0.200" step="0.001" value="0.050" />
-                  <div class="preset-chips">
-                    <button type="button" class="chip" data-threshold="0.01">0.01</button>
-                    <button type="button" class="chip" data-threshold="0.03">0.03</button>
-                    <button type="button" class="chip" data-threshold="0.05">0.05</button>
-                    <button type="button" class="chip" data-threshold="0.10">0.10</button>
-                  </div>
-                </div>
-
-                <div class="q-item">
-                  <div class="q-label-row">
-                    <label for="range-res-pct">Масштаб разрешения</label>
-                    <span id="val-res-pct" class="range-val-inline">100%</span>
-                  </div>
-                  <input id="range-res-pct" type="range" min="25" max="200" step="5" value="100" />
-                  <div class="preset-chips">
-                    <button type="button" class="chip" data-res="50">50%</button>
-                    <button type="button" class="chip" data-res="75">75%</button>
-                    <button type="button" class="chip" data-res="100">100%</button>
-                    <button type="button" class="chip" data-res="150">150%</button>
-                  </div>
-                </div>
-
-                <div class="q-item">
-                  <div class="q-label-row">
-                    <label for="toggle-denoise">Деноиз (Denoise)</label>
-                    <label class="switch switch-sm">
-                      <input id="toggle-denoise" type="checkbox" checked />
-                      <span class="slider"></span>
-                    </label>
-                  </div>
-                  <select id="select-denoiser" class="select-input select-compact">
-                    <option value="AUTO">Авто (как в Blender)</option>
-                    <option value="OPENIMAGEDENOISE">OpenImageDenoise (CPU/GPU)</option>
-                    <option value="OPTIX">OptiX (NVIDIA RTX)</option>
-                  </select>
-                </div>
-
-                <div class="q-item">
-                  <div class="q-label-row">
-                    <label for="select-engine">Движок и устройство</label>
-                  </div>
-                  <div class="dual-select">
-                    <select id="select-engine" class="select-input select-compact">
-                      <option value="keep">Движок: из проекта</option>
-                      <option value="CYCLES">Cycles</option>
-                      <option value="EEVEE">EEVEE</option>
-                    </select>
-                    <select id="select-render-device" class="select-input select-compact">
-                      <option value="keep">Устройство: из проекта</option>
-                      <option value="GPU">GPU</option>
-                      <option value="CPU">CPU</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="q-item">
-                  <div class="q-label-row">
-                    <label for="select-output-format">Формат вывода</label>
-                  </div>
-                  <select id="select-output-format" class="select-input select-compact">
-                    <option value="keep">Как в сцене (.blend)</option>
-                    <option value="PNG">PNG (последовательность кадров)</option>
-                    <option value="JPEG">JPEG (последовательность кадров)</option>
-                    <option value="OPEN_EXR">OpenEXR (кадры)</option>
-                    <option value="FFMPEG_MP4">MP4 видео (H.264)</option>
-                  </select>
-                </div>
-              </div>
-            </section>
-
-            <section class="panel-card transcript-surface">
-              <div class="panel-head">
-                <div class="panel-head-left">
-                  <h3>Очередь сцен</h3>
-                  <span id="scenes-selected-badge" class="badge-muted">0 из 0</span>
-                </div>
-                <div class="inline-actions">
-                  <button id="btn-select-all" class="btn btn-ghost btn-sm">Выбрать все</button>
-                  <button id="btn-select-none" class="btn btn-ghost btn-sm">Снять все</button>
-                  <button id="btn-apply-base-folders" class="btn btn-secondary btn-sm" title="Назначить всем сценам подпапки внутри базовой папки вывода">
-                    Раскидать по папкам
-                  </button>
-                </div>
-              </div>
-              <div id="scenes-list" class="scenes-list"></div>
-            </section>
-
-            <section class="panel-card transcript-surface log-panel">
-              <div class="panel-head">
-                <div class="panel-head-left">
-                  <h3>Лог рендера</h3>
-                  <span id="log-count-badge" class="badge-muted">0</span>
-                </div>
-                <div class="inline-actions">
-                  <button id="btn-copy-log" class="btn btn-ghost btn-sm">Копировать</button>
-                  <button id="btn-clear-log" class="btn btn-ghost btn-sm">Очистить</button>
-                </div>
-              </div>
-              <pre id="render-log-output" class="render-log-output">Лог появится после запуска рендера.</pre>
-            </section>
-          </div>
-        </div>
-
-        <div class="dock-wrap">
-          <div class="floating-dock render-dock">
-            <div class="dock-controls">
-              <button id="btn-render-start" class="btn btn-primary dock-main-btn">
-                <svg id="icon-start-play" class="icon" viewBox="0 0 24 24" fill="currentColor">
-                  <polygon points="6 4 20 12 6 20 6 4" />
-                </svg>
-                <svg id="icon-start-pause" class="icon hidden" viewBox="0 0 24 24" fill="currentColor">
-                  <rect x="6" y="4" width="4" height="16" rx="1" />
-                  <rect x="14" y="4" width="4" height="16" rx="1" />
-                </svg>
-                <span id="btn-render-start-label">Запустить рендер</span>
-              </button>
-
-              <button id="btn-render-stop" class="btn btn-danger btn-sm hidden" title="Остановить рендер">
-                <svg class="icon" viewBox="0 0 24 24" fill="currentColor">
-                  <rect x="6" y="6" width="12" height="12" rx="2" />
-                </svg>
-                <span>Стоп</span>
-              </button>
-            </div>
-
-            <div class="dock-status-col">
-              <div class="dock-status-top">
-                <span id="dock-status-text" class="dock-status-text">Готов к запуску</span>
-                <span id="dock-sample-text" class="dock-sample-text"></span>
-              </div>
-              <div class="progress-track">
-                <div id="dock-progress-fill" class="progress-fill" style="width: 0%"></div>
-              </div>
-            </div>
-
-            <div class="dock-right">
-              <div id="dock-frame-times" class="dock-frame-times hidden">
-                <span id="dock-cur-frame-time">Кадр: 00:00.0</span>
-                <span id="dock-last-frame-time">Прошлый: --</span>
-              </div>
-              <span id="dock-timer" class="dock-timer" title="Общее время очереди">00:00</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ============================================================ -->
-      <!-- VIEW 2: VOICE TRANSCRIBER                                    -->
-      <!-- ============================================================ -->
-      <div id="view-transcriber" class="tool-view hidden">
-        <div class="workspace-column">
-          <header class="transcript-header">
-            <div class="transcript-title-wrap">
-              <input id="transcript-title-input" class="transcript-title-input" type="text" placeholder="Новая расшифровка" />
-              <div class="transcript-meta">
-                <span id="transcript-meta-text"></span>
-                <span id="pill-model" class="meta-pill">large-v3-turbo</span>
-                <span id="pill-lang" class="meta-pill">Авто</span>
-                <button id="pill-diar" type="button" class="meta-pill meta-pill-btn" title="Нажми, чтобы включить или выключить разделение по голосам">Спикеры: Авто</button>
-                <span id="pill-live" class="meta-pill meta-pill-live hidden">LIVE</span>
-              </div>
-            </div>
-
-            <div class="transcript-actions">
-              <div class="segmented">
-                <button id="btn-mode-text" class="seg-btn active">Текст</button>
-                <button id="btn-mode-segments" class="seg-btn">Таймкоды</button>
-              </div>
-
-              <button id="btn-copy-text" class="btn btn-primary" title="Скопировать текст в буфер обмена">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                </svg>
-                <span>Копировать</span>
-              </button>
-
-              <div class="dropdown">
-                <button id="btn-export-menu" class="btn btn-secondary" title="Сохранить в файл">
-                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" x2="12" y1="15" y2="3" />
-                  </svg>
-                  <span>Файл</span>
-                </button>
-                <div id="export-dropdown" class="dropdown-menu hidden">
-                  <button class="dropdown-item" data-export="quick-txt">В папку сохранения (.txt)</button>
-                  <button class="dropdown-item" data-export="quick-txt-ts">В папку сохранения с таймкодами (.txt)</button>
-                  <button class="dropdown-item" data-export="quick-srt">В папку сохранения (.srt)</button>
-                  <div class="dropdown-divider"></div>
-                  <button class="dropdown-item" data-export="txt">Сохранить как TXT...</button>
-                  <button class="dropdown-item" data-export="txt-ts">Сохранить как TXT с таймкодами...</button>
-                  <button class="dropdown-item" data-export="md">Сохранить как Markdown...</button>
-                  <button class="dropdown-item" data-export="srt">Сохранить как субтитры SRT...</button>
-                </div>
-              </div>
-            </div>
-          </header>
-
-          <section id="progress-banner" class="progress-banner hidden">
-            <div class="progress-banner-row">
-              <div class="spinner-sm"></div>
-              <span id="progress-title" class="progress-banner-title">Расшифровка...</span>
-              <span id="progress-status" class="progress-banner-status">Подготовка модели...</span>
-              <button id="btn-cancel-transcribe" class="btn btn-ghost btn-sm btn-danger-text">Отменить</button>
-            </div>
-            <div class="progress-bar-track">
-              <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%"></div>
-            </div>
-          </section>
-
-          <section id="speakers-bar" class="speakers-bar hidden">
-            <div class="speakers-bar-head">
-              <span class="speakers-bar-title">Собеседники</span>
-              <span class="speakers-bar-hint">Нажми на имя, чтобы переименовать</span>
-            </div>
-            <div id="speakers-list" class="speakers-list"></div>
-          </section>
-
-          <div class="transcript-body">
-            <div id="vt-transcript-surface" class="transcript-surface">
-              <textarea
-                id="transcript-editor"
-                class="transcript-editor"
-                spellcheck="false"
-                placeholder="Нажми кнопку записи снизу или перетащи аудио/видео файл в окно."
-              ></textarea>
-              <div id="shimmer-status" class="shimmer-status hidden">
-                <span class="shimmer-dot"></span>
-                <span id="shimmer-label" class="shimmer-text">Расшифровываю...</span>
-              </div>
-            </div>
-            <div id="transcript-segments" class="transcript-segments hidden"></div>
-          </div>
-
-          <div class="sheet-status-row">
-            <span id="save-status" class="save-status">Готов к работе</span>
-            <span id="word-stats" class="word-stats">0 слов</span>
-          </div>
-        </div>
-
-        <div class="floating-dock-wrap">
-          <div class="floating-dock">
-            <button id="btn-rec-main" class="btn-record-main" title="Начать / остановить запись">
-              <span class="rec-core"></span>
-            </button>
-
-            <div class="deck-rec-controls">
-              <button id="btn-rec-pause" class="btn btn-secondary btn-circle-sm hidden" title="Пауза / продолжить">
-                <svg id="icon-pause" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <rect width="4" height="16" x="6" y="4" rx="1" /><rect width="4" height="16" x="14" y="4" rx="1" />
-                </svg>
-                <svg id="icon-play" class="icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="6 3 20 12 6 21 6 3" />
-                </svg>
-              </button>
-              <button id="btn-rec-cancel" class="btn btn-secondary btn-circle-sm hidden" title="Отменить запись">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M18 6 6 18" /><path d="m6 6 12 12" />
-                </svg>
-              </button>
-            </div>
-
-            <div class="dock-wave-area">
-              <canvas id="waveform-canvas" width="320" height="36"></canvas>
-              <div class="dock-meta">
-                <span id="rec-state-label" class="rec-state-label">Готов к записи</span>
-                <span id="rec-timer" class="rec-timer">00:00</span>
-              </div>
-            </div>
-
-            <div class="dock-divider"></div>
-
-            <button id="btn-pick-file" class="btn btn-secondary btn-dock-file" title="Выбрать аудио или видео файл (или перетащи в окно)">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="17 8 12 3 7 8" />
-                <line x1="12" x2="12" y1="3" y2="15" />
+                <line x1="12" y1="3" x2="12" y2="15" />
               </svg>
-              <span>Файл</span>
+              <span>Открыть .blend</span>
             </button>
+
+            <div class="search-box">
+              <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              <input id="project-search" type="text" placeholder="Поиск проектов..." autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="sidebar-section-label">
+            <span>Недавние проекты</span>
+            <span id="projects-count" class="badge-muted">0</span>
+          </div>
+
+          <div id="projects-list" class="history-list">
+            <div class="history-empty">Перетащи .blend файл или нажми «Открыть .blend»</div>
           </div>
         </div>
-      </div>
-    </main>
+
+        <!-- Sidebar Pane: Voice Transcriber -->
+        <div id="sidebar-transcriber" class="sidebar-tool-pane hidden">
+          <div class="sidebar-top">
+            <button id="btn-new-session" type="button" class="btn btn-primary btn-full" title="Очистить поле для новой записи">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" x2="12" y1="5" y2="19" />
+                <line x1="5" x2="19" y1="12" y2="12" />
+              </svg>
+              <span>Новая расшифровка</span>
+            </button>
+
+            <div class="search-box">
+              <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              <input id="history-search" type="text" placeholder="Поиск по истории..." autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="sidebar-section-label">
+            <span>История</span>
+            <span id="history-count" class="badge-muted">0</span>
+          </div>
+
+          <div id="history-list" class="history-list"></div>
+        </div>
+
+        <!-- Sidebar Pane: Viewer / Lookdev -->
+        <div id="sidebar-viewer" class="sidebar-tool-pane hidden">
+          <div id="viewer-sidebar-ab" class="sidebar-subpane">
+            <div class="sidebar-top">
+              <div class="viewer-slot-card" id="ab-slot-card-a">
+                <div class="viewer-slot-head">
+                  <span class="viewer-slot-badge">A (До)</span>
+                  <div class="viewer-slot-actions">
+                    <button id="btn-ab-pick-a" type="button" class="btn btn-secondary btn-xs">Выбрать</button>
+                    <button id="btn-ab-clear-a" type="button" class="btn-icon btn-icon-xs hidden" title="Очистить слот A" aria-label="Очистить слот A">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="ab-slot-info-a" class="viewer-slot-info">Перетащи файл или выбери PNG, JPG, WebP, BMP, EXR</div>
+              </div>
+
+              <div class="viewer-slot-card" id="ab-slot-card-b">
+                <div class="viewer-slot-head">
+                  <span class="viewer-slot-badge badge-b">B (После)</span>
+                  <div class="viewer-slot-actions">
+                    <button id="btn-ab-pick-b" type="button" class="btn btn-secondary btn-xs">Выбрать</button>
+                    <button id="btn-ab-clear-b" type="button" class="btn-icon btn-icon-xs hidden" title="Очистить слот B" aria-label="Очистить слот B">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="ab-slot-info-b" class="viewer-slot-info">Перетащи второй кадр для сравнения шторкой</div>
+              </div>
+
+              <button id="btn-ab-pick-both" type="button" class="btn btn-primary btn-full btn-sm">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <line x1="12" y1="4" x2="12" y2="20" />
+                </svg>
+                <span>Выбрать 2 кадра (A и B)</span>
+              </button>
+
+              <button id="btn-ab-swap" type="button" class="btn btn-secondary btn-full btn-sm">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="17 1 21 5 17 9" />
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                  <polyline points="7 23 3 19 7 15" />
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+                </svg>
+                <span>Поменять A и B</span>
+              </button>
+            </div>
+
+            <div class="sidebar-section-label">
+              <span>Недавние кадры</span>
+              <span id="viewer-recent-count" class="badge-muted">0</span>
+            </div>
+            <div id="viewer-recent-list" class="history-list">
+              <div class="history-empty">Загрузи изображения в слоты A и B</div>
+            </div>
+          </div>
+
+          <div id="viewer-sidebar-flipbook" class="sidebar-subpane hidden">
+            <div class="sidebar-top">
+              <button id="btn-fb-pick-folder" type="button" class="btn btn-primary btn-full">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                </svg>
+                <span>Открыть папку</span>
+              </button>
+              <button id="btn-fb-pick-file" type="button" class="btn btn-secondary btn-full btn-sm">
+                <span>Выбрать кадр секвенции</span>
+              </button>
+            </div>
+
+            <div id="fb-sidebar-info" class="viewer-seq-summary hidden">
+              <div class="viewer-seq-row"><span>Формат</span><strong id="fb-info-format">-</strong></div>
+              <div class="viewer-seq-row"><span>Разрешение</span><strong id="fb-info-res">-</strong></div>
+              <div class="viewer-seq-row"><span>Диапазон</span><strong id="fb-info-range">-</strong></div>
+              <div class="viewer-seq-row"><span>Кадров</span><strong id="fb-info-count">-</strong></div>
+              <div class="viewer-seq-row"><span>Пропущено</span><strong id="fb-info-missing">0</strong></div>
+              <div class="viewer-seq-row"><span>Вес</span><strong id="fb-info-size">-</strong></div>
+              <div class="viewer-seq-btns">
+                <button id="btn-fb-to-converter-side" type="button" class="btn btn-primary btn-sm btn-full">Собрать в видео</button>
+                <button id="btn-fb-open-folder-side" type="button" class="btn btn-secondary btn-sm btn-full">Открыть папку</button>
+              </div>
+            </div>
+
+            <div class="sidebar-section-label">
+              <span>Сцены из проекта</span>
+            </div>
+            <div id="fb-blender-scenes-list" class="history-list">
+              <div class="history-empty">Открой .blend в «Blender Рендер» для быстрого доступа к папкам сцен</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sidebar Pane: Converter -->
+        <div id="sidebar-converter" class="sidebar-tool-pane hidden">
+          <div class="sidebar-top">
+            <button id="btn-conv-side-primary" type="button" class="btn btn-primary btn-full">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" x2="12" y1="5" y2="19" />
+                <line x1="5" x2="19" y1="12" y2="12" />
+              </svg>
+              <span id="btn-conv-side-primary-label">Добавить фото</span>
+            </button>
+            <button id="btn-conv-side-secondary" type="button" class="btn btn-secondary btn-full btn-sm">
+              <span id="btn-conv-side-secondary-label">Очистить очередь</span>
+            </button>
+          </div>
+
+          <div class="sidebar-section-label">
+            <span>Пресеты</span>
+            <span id="conv-presets-count" class="badge-muted">0</span>
+          </div>
+
+          <div id="conv-preset-filters" class="conv-filter-chips" role="group" aria-label="Фильтр пресетов">
+            <button type="button" class="conv-filter-chip active" data-pcat="all">Все</button>
+            <button type="button" class="conv-filter-chip" data-pcat="favorites">Избранные</button>
+            <button type="button" class="conv-filter-chip" data-pcat="photo">Фото</button>
+            <button type="button" class="conv-filter-chip" data-pcat="video">Видео</button>
+            <button type="button" class="conv-filter-chip" data-pcat="audio">Аудио</button>
+            <button type="button" class="conv-filter-chip" data-pcat="vfx">3D / VFX</button>
+          </div>
+
+          <div id="conv-presets-list" class="history-list conv-presets-list"></div>
+
+          <div id="conv-blender-scenes-section" class="conv-sidebar-scenes hidden">
+            <div class="sidebar-section-label">
+              <span>Сцены из Blender</span>
+              <span id="conv-blender-scenes-count" class="badge-muted">0</span>
+            </div>
+            <div id="conv-blender-scenes-list" class="history-list conv-scenes-mini-list">
+              <div class="history-empty">Сцены из активного .blend проекта появятся здесь</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sidebar Pane: AI Upscaler (F-03) -->
+        <div id="sidebar-upscaler" class="sidebar-tool-pane hidden">
+          <div class="sidebar-top">
+            <button id="btn-up-add-images" type="button" class="btn btn-primary btn-full">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" x2="12" y1="5" y2="19" />
+                <line x1="5" x2="19" y1="12" y2="12" />
+              </svg>
+              <span>Добавить фото</span>
+            </button>
+            <div class="sidebar-action-row">
+              <button id="btn-up-add-folder" type="button" class="btn btn-secondary btn-sm">Папка</button>
+              <button id="btn-up-clear-queue" type="button" class="btn btn-ghost btn-sm">Очистить</button>
+            </div>
+          </div>
+
+          <div class="sidebar-section-label">
+            <span>Модели AI (ONNX)</span>
+          </div>
+          <div id="upscaler-models-list" class="up-models-list"></div>
+
+          <div id="up-sidebar-resizer" class="panel-resizer panel-resizer-y" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту списка моделей" aria-valuemin="130" aria-valuemax="520" aria-valuenow="250" tabindex="0" title="Потяни, чтобы изменить высоту списка моделей (двойной клик - сброс)"></div>
+
+          <div class="sidebar-section-label">
+            <span>Очередь</span>
+            <span id="upscaler-queue-count" class="badge-muted">0</span>
+          </div>
+          <div id="upscaler-queue-list" class="history-list">
+            <div class="history-empty">Перетащи изображения или папку с текстурами/рендерами</div>
+          </div>
+        </div>
+
+        <!-- Shared Sidebar Footer -->
+        <div class="sidebar-footer">
+          <button id="blender-pill" type="button" class="hw-pill" title="Открыть настройки Blender">
+            <span class="hw-dot"></span>
+            <span id="blender-pill-text">Blender...</span>
+          </button>
+          <button id="hw-indicator" type="button" class="hw-pill hidden" title="Открыть настройки устройства Whisper">
+            <span class="hw-dot"></span>
+            <span id="hw-label">Проверка GPU...</span>
+          </button>
+          <div id="tool-footer-pill" class="hw-pill ok hidden" title="Статус текущего инструмента">
+            <span class="hw-dot"></span>
+            <span id="tool-footer-pill-text">Lookdev готов</span>
+          </div>
+          <button id="btn-open-settings" type="button" class="btn-icon" title="Настройки" aria-label="Настройки">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
+      </aside>
+
+      <div id="sidebar-resizer" class="panel-resizer panel-resizer-x" role="separator" aria-orientation="vertical" aria-label="Изменить ширину боковой панели" aria-valuemin="190" aria-valuemax="560" aria-valuenow="272" tabindex="0" title="Потяни, чтобы изменить ширину (двойной клик - сброс)"></div>
+
+      <!-- Main Content Area -->
+      <main id="main-area" class="main-area">
+        <!-- ============================================================ -->
+        <!-- VIEW 1: BLENDER RENDER QUEUE                                 -->
+        <!-- ============================================================ -->
+        <div id="view-render" class="tool-view" role="tabpanel" aria-labelledby="tab-tool-render">
+          <div class="render-header-wrap">
+            <header class="transcript-header">
+              <div class="header-title-block">
+                <div id="project-title" class="project-title-text">Проект не выбран</div>
+                <div id="project-path-sub" class="project-path-sub">Выбери или перетащи .blend файл для загрузки сцен</div>
+              </div>
+
+              <div class="header-actions">
+                <label id="after-finish-pill" class="after-finish-pill" title="Действие после завершения очереди рендера">
+                  <svg class="icon after-finish-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                    <line x1="12" y1="2" x2="12" y2="12" />
+                  </svg>
+                  <select id="select-after-finish-main" class="after-finish-select" aria-label="Действие после рендера">
+                    <option value="none">После: Ничего</option>
+                    <option value="sound">После: Звук</option>
+                    <option value="open_folder">После: Папка</option>
+                    <option value="sleep">После: Сон ПК</option>
+                    <option value="shutdown">После: Выкл ПК</option>
+                  </select>
+                </label>
+                <span id="pill-blender-ver" class="meta-pill hidden" title="Версия Blender, в которой сохранён файл">Файл</span>
+                <button id="pill-tg-status" type="button" class="meta-pill meta-pill-btn meta-pill-off" title="Настройки уведомлений и пульта Telegram">
+                  TG: Выкл
+                </button>
+                <button id="btn-reload-project" type="button" class="btn btn-secondary btn-sm hidden" title="Перечитать сцены из .blend">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="23 4 23 10 17 10" />
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                  </svg>
+                  <span>Обновить</span>
+                </button>
+              </div>
+            </header>
+          </div>
+
+          <div id="shutdown-alert-banner" class="shutdown-alert-banner hidden">
+            <div class="shutdown-alert-text">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                <line x1="12" y1="2" x2="12" y2="12" />
+              </svg>
+              <span id="shutdown-alert-label">Запланировано выключение ПК. Нажми кнопку, чтобы отменить.</span>
+            </div>
+            <button id="btn-cancel-shutdown" type="button" class="btn btn-danger btn-sm">Отменить выключение</button>
+          </div>
+
+          <div class="workspace-scroll">
+            <div class="render-column">
+              <div id="shimmer-banner" class="shimmer-banner hidden">
+                <span class="shimmer-dot"></span>
+                <span id="shimmer-banner-text" class="shimmer-text">Читаю проект в Blender...</span>
+              </div>
+
+              <section id="empty-state" class="empty-state transcript-surface">
+                <div class="empty-icon-wrap">
+                  <svg class="icon-xl accent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                    <polyline points="2 17 12 22 22 17" />
+                    <polyline points="2 12 12 17 22 12" />
+                  </svg>
+                </div>
+                <h2>Последовательный рендер сцен Blender</h2>
+                <p>Перетащи сюда файл <code>.blend</code> или выбери его кнопкой ниже. Программа подтянет все сцены, их диапазоны кадров и настройки качества.</p>
+                <button id="btn-empty-open" type="button" class="btn btn-primary">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                  </svg>
+                  <span>Выбрать .blend файл</span>
+                </button>
+              </section>
+
+              <div id="project-workspace" class="project-workspace hidden">
+                <section id="panel-quality" class="panel-card transcript-surface">
+                  <div class="panel-head">
+                    <div class="panel-head-left">
+                      <button id="btn-toggle-quality-panel" type="button" class="panel-collapse-btn" aria-expanded="true" aria-controls="quality-controls-grid" title="Свернуть или развернуть настройки качества">
+                        <svg class="icon panel-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="6 9 12 15 18 9" />
+                        </svg>
+                        <h3>Настройки качества рендера</h3>
+                      </button>
+                      <div class="inline-switch">
+                        <label class="switch switch-sm">
+                          <input id="toggle-override-render" type="checkbox" checked />
+                          <span class="slider"></span>
+                        </label>
+                        <label for="toggle-override-render" id="override-state-label" class="setting-desc">Переопределять параметры проекта</label>
+                      </div>
+                    </div>
+                    <div class="inline-actions">
+                      <button id="btn-sync-from-blend" type="button" class="btn btn-ghost btn-sm" title="Подставить значения из активной сцены .blend">
+                        Взять из проекта
+                      </button>
+                    </div>
+                  </div>
+
+                  <div id="quality-controls-grid" class="quality-grid">
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="range-samples">Сэмплы</label>
+                        <input id="num-samples" class="num-mini" type="number" min="1" max="16384" value="128" />
+                      </div>
+                      <input id="range-samples" type="range" min="16" max="1024" step="16" value="128" />
+                      <div class="preset-chips">
+                        <button type="button" class="chip" data-samples="32">32</button>
+                        <button type="button" class="chip" data-samples="64">64</button>
+                        <button type="button" class="chip" data-samples="128">128</button>
+                        <button type="button" class="chip" data-samples="256">256</button>
+                        <button type="button" class="chip" data-samples="512">512</button>
+                        <button type="button" class="chip" data-samples="1024">1024</button>
+                      </div>
+                    </div>
+
+                    <div id="q-item-threshold" class="q-item">
+                      <div class="q-label-row">
+                        <label for="range-threshold">Порог шума</label>
+                        <div class="q-inline-right">
+                          <span id="val-threshold" class="range-val-inline">0.050</span>
+                          <label class="check-mini" title="Adaptive Sampling">
+                            <input id="chk-adaptive" type="checkbox" checked />
+                            <span>Adaptive</span>
+                          </label>
+                        </div>
+                      </div>
+                      <input id="range-threshold" type="range" min="0.001" max="0.200" step="0.001" value="0.050" />
+                      <div class="preset-chips">
+                        <button type="button" class="chip" data-threshold="0.01">0.01</button>
+                        <button type="button" class="chip" data-threshold="0.03">0.03</button>
+                        <button type="button" class="chip" data-threshold="0.05">0.05</button>
+                        <button type="button" class="chip" data-threshold="0.10">0.10</button>
+                      </div>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="range-res-pct">Масштаб разрешения</label>
+                        <span id="val-res-pct" class="range-val-inline">100%</span>
+                      </div>
+                      <input id="range-res-pct" type="range" min="25" max="200" step="5" value="100" />
+                      <div class="preset-chips">
+                        <button type="button" class="chip" data-res="50">50%</button>
+                        <button type="button" class="chip" data-res="75">75%</button>
+                        <button type="button" class="chip" data-res="100">100%</button>
+                        <button type="button" class="chip" data-res="150">150%</button>
+                      </div>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="toggle-denoise">Денойз</label>
+                        <label class="switch switch-sm">
+                          <input id="toggle-denoise" type="checkbox" checked />
+                          <span class="slider"></span>
+                        </label>
+                      </div>
+                      <select id="select-denoiser" class="select-input select-compact">
+                        <option value="AUTO">Авто (как в Blender)</option>
+                        <option value="OPENIMAGEDENOISE">OpenImageDenoise (CPU/GPU)</option>
+                        <option value="OPTIX">OptiX (NVIDIA RTX)</option>
+                      </select>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-engine">Движок и устройство</label>
+                      </div>
+                      <div class="dual-select">
+                        <select id="select-engine" class="select-input select-compact">
+                          <option value="keep">Движок: из проекта</option>
+                          <option value="CYCLES">Cycles</option>
+                          <option value="EEVEE">EEVEE</option>
+                        </select>
+                        <select id="select-render-device" class="select-input select-compact">
+                          <option value="keep">Устройство: из проекта</option>
+                          <option value="GPU">GPU</option>
+                          <option value="CPU">CPU</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-output-format">Формат вывода</label>
+                      </div>
+                      <select id="select-output-format" class="select-input select-compact">
+                        <option value="keep">Как в сцене (.blend)</option>
+                        <option value="PNG">PNG (последовательность кадров)</option>
+                        <option value="JPEG">JPEG (последовательность кадров)</option>
+                        <option value="OPEN_EXR">OpenEXR (кадры)</option>
+                        <option value="FFMPEG_MP4">MP4 видео (H.264)</option>
+                      </select>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="panel-card transcript-surface">
+                  <div class="panel-head">
+                    <div class="panel-head-left">
+                      <h3>Очередь сцен</h3>
+                      <span id="scenes-selected-badge" class="badge-muted">Выбрано 0 из 0</span>
+                    </div>
+                    <div class="inline-actions">
+                      <button id="btn-check-all-frames" type="button" class="btn btn-secondary btn-sm" title="Проверить наличие и целостность кадров во всех сценах">
+                        Проверить кадры
+                      </button>
+                      <button id="btn-select-all" type="button" class="btn btn-ghost btn-sm">Выбрать все</button>
+                      <button id="btn-select-none" type="button" class="btn btn-ghost btn-sm">Снять все</button>
+                      <button id="btn-apply-base-folders" type="button" class="btn btn-secondary btn-sm" title="Назначить всем сценам подпапки внутри базовой папки вывода">
+                        Раскидать по папкам
+                      </button>
+                    </div>
+                  </div>
+                  <div id="scenes-list" class="scenes-list"></div>
+                </section>
+
+                <section id="panel-log" class="panel-card transcript-surface log-panel">
+                  <div class="panel-head">
+                    <div class="panel-head-left">
+                      <button id="btn-toggle-log-panel" type="button" class="panel-collapse-btn" aria-expanded="true" aria-controls="render-log-output" title="Свернуть или развернуть лог рендера">
+                        <svg class="icon panel-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="6 9 12 15 18 9" />
+                        </svg>
+                        <h3>Лог рендера</h3>
+                      </button>
+                      <span id="log-count-badge" class="badge-muted">0</span>
+                    </div>
+                    <div class="inline-actions">
+                      <button id="btn-copy-log" type="button" class="btn btn-ghost btn-sm">Копировать</button>
+                      <button id="btn-clear-log" type="button" class="btn btn-ghost btn-sm">Очистить</button>
+                    </div>
+                  </div>
+                  <pre id="render-log-output" class="render-log-output">Лог появится после запуска рендера.</pre>
+                  <div id="render-log-resizer" class="panel-resizer panel-resizer-y" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту лога рендера" aria-valuemin="110" aria-valuemax="560" aria-valuenow="210" tabindex="0" title="Потяни, чтобы изменить высоту лога (двойной клик - сброс)"></div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <div class="dock-wrap">
+            <div class="floating-dock render-dock">
+              <div class="dock-controls">
+                <button id="btn-render-start" type="button" class="btn btn-primary dock-main-btn">
+                  <svg id="icon-start-play" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                  <svg id="icon-start-pause" class="icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="6" y="4" width="4" height="16" rx="1" />
+                    <rect x="14" y="4" width="4" height="16" rx="1" />
+                  </svg>
+                  <span id="btn-render-start-label">Запустить рендер</span>
+                </button>
+
+                <button id="btn-render-stop" type="button" class="btn btn-danger btn-sm hidden" title="Остановить рендер">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="6" y="6" width="12" height="12" rx="2" />
+                  </svg>
+                  <span>Стоп</span>
+                </button>
+              </div>
+
+              <div class="dock-status-col">
+                <div class="dock-status-top">
+                  <span id="dock-status-text" class="dock-status-text">Готов к запуску</span>
+                  <span id="dock-sample-text" class="dock-sample-text"></span>
+                </div>
+                <div class="progress-track">
+                  <div id="dock-progress-fill" class="progress-fill" style="width: 0%"></div>
+                </div>
+              </div>
+
+              <div class="dock-right">
+                <button id="btn-render-open-folder" type="button" class="btn btn-secondary btn-sm hidden" title="Открыть папку с отрендеренными кадрами">Открыть папку</button>
+                <div id="dock-frame-times" class="dock-frame-times hidden">
+                  <span id="dock-cur-frame-time">Кадр: 00:00.0</span>
+                  <span id="dock-last-frame-time">Прошлый: --</span>
+                </div>
+                <span id="dock-timer" class="dock-timer" title="Общее время очереди">00:00</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============================================================ -->
+        <!-- VIEW 2: VOICE TRANSCRIBER                                    -->
+        <!-- ============================================================ -->
+        <div id="view-transcriber" class="tool-view hidden" role="tabpanel" aria-labelledby="tab-tool-transcriber">
+          <div class="workspace-column">
+            <header class="transcript-header">
+              <div class="transcript-title-wrap">
+                <input id="transcript-title-input" class="transcript-title-input" type="text" placeholder="Новая расшифровка" />
+                <div class="transcript-meta">
+                  <span id="transcript-meta-text"></span>
+                  <span id="pill-model" class="meta-pill">large-v3-turbo</span>
+                  <span id="pill-lang" class="meta-pill">Авто</span>
+                  <button id="pill-diar" type="button" class="meta-pill meta-pill-btn" title="Нажми, чтобы включить или выключить разделение по голосам">Спикеры: Авто</button>
+                  <span id="pill-live" class="meta-pill meta-pill-live hidden">LIVE</span>
+                </div>
+              </div>
+
+              <div class="transcript-actions">
+                <div class="segmented">
+                  <button id="btn-mode-text" type="button" class="seg-btn active">Текст</button>
+                  <button id="btn-mode-segments" type="button" class="seg-btn">Таймкоды</button>
+                </div>
+
+                <button id="btn-copy-text" type="button" class="btn btn-primary btn-sm" title="Скопировать текст в буфер обмена">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                  </svg>
+                  <span>Копировать</span>
+                </button>
+
+                <div class="dropdown">
+                  <button id="btn-export-menu" type="button" class="btn btn-secondary btn-sm" title="Сохранить в файл" aria-haspopup="menu" aria-expanded="false">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" x2="12" y1="15" y2="3" />
+                    </svg>
+                    <span>Файл</span>
+                  </button>
+                  <div id="export-dropdown" class="dropdown-menu hidden" role="menu">
+                    <button type="button" class="dropdown-item" data-export="quick-txt">В папку сохранения (.txt)</button>
+                    <button type="button" class="dropdown-item" data-export="quick-txt-ts">В папку сохранения с таймкодами (.txt)</button>
+                    <button type="button" class="dropdown-item" data-export="quick-srt">В папку сохранения (.srt)</button>
+                    <div class="dropdown-divider"></div>
+                    <button type="button" class="dropdown-item" data-export="txt">Сохранить как TXT...</button>
+                    <button type="button" class="dropdown-item" data-export="txt-ts">Сохранить как TXT с таймкодами...</button>
+                    <button type="button" class="dropdown-item" data-export="md">Сохранить как Markdown...</button>
+                    <button type="button" class="dropdown-item" data-export="srt">Сохранить как субтитры SRT...</button>
+                  </div>
+                </div>
+              </div>
+            </header>
+
+            <section id="progress-banner" class="progress-banner hidden">
+              <div class="progress-banner-row">
+                <div class="spinner-sm"></div>
+                <span id="progress-title" class="progress-banner-title">Расшифровка...</span>
+                <span id="progress-status" class="progress-banner-status">Подготовка модели...</span>
+                <button id="btn-cancel-transcribe" type="button" class="btn btn-ghost btn-sm btn-danger-text">Отменить</button>
+              </div>
+              <div class="progress-bar-track">
+                <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%"></div>
+              </div>
+            </section>
+
+            <section id="speakers-bar" class="speakers-bar hidden">
+              <div class="speakers-bar-head">
+                <span class="speakers-bar-title">Собеседники</span>
+                <span class="speakers-bar-hint">Нажми на имя, чтобы переименовать</span>
+              </div>
+              <div id="speakers-list" class="speakers-list"></div>
+            </section>
+
+            <div class="transcript-body">
+              <div id="vt-transcript-surface" class="transcript-surface">
+                <textarea
+                  id="transcript-editor"
+                  class="transcript-editor"
+                  spellcheck="false"
+                  placeholder="Нажми кнопку записи снизу или перетащи аудио/видео файл в окно."
+                ></textarea>
+                <div id="shimmer-status" class="shimmer-status hidden">
+                  <span class="shimmer-dot"></span>
+                  <span id="shimmer-label" class="shimmer-text">Расшифровываю...</span>
+                </div>
+              </div>
+              <div id="transcript-segments" class="transcript-segments hidden"></div>
+            </div>
+
+            <div class="sheet-status-row">
+              <span id="save-status" class="save-status">Готов к работе</span>
+              <span id="word-stats" class="word-stats">0 слов</span>
+            </div>
+          </div>
+
+          <div class="floating-dock-wrap">
+            <div class="floating-dock">
+              <button id="btn-rec-main" type="button" class="btn-record-main" title="Начать / остановить запись" aria-label="Начать или остановить запись">
+                <span class="rec-core"></span>
+              </button>
+
+              <div class="deck-rec-controls">
+                <button id="btn-rec-pause" type="button" class="btn btn-secondary btn-circle-sm hidden" title="Пауза / продолжить" aria-label="Пауза или продолжить запись">
+                  <svg id="icon-pause" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect width="4" height="16" x="6" y="4" rx="1" /><rect width="4" height="16" x="14" y="4" rx="1" />
+                  </svg>
+                  <svg id="icon-play" class="icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="6 3 20 12 6 21 6 3" />
+                  </svg>
+                </button>
+                <button id="btn-rec-cancel" type="button" class="btn btn-secondary btn-circle-sm hidden" title="Отменить запись" aria-label="Отменить запись">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              <div class="dock-wave-area">
+                <canvas id="waveform-canvas" width="320" height="36"></canvas>
+                <div class="dock-meta">
+                  <span id="rec-state-label" class="rec-state-label">Готов к записи</span>
+                  <button id="btn-rec-mode-toggle" type="button" class="rec-mode-chip hidden" title="Переключить: дозаписать в открытый текст или начать новую расшифровку">Дозапись</button>
+                  <span id="rec-timer" class="rec-timer">00:00</span>
+                </div>
+              </div>
+
+              <div class="dock-divider"></div>
+
+              <button id="btn-pick-file" type="button" class="btn btn-secondary btn-dock-file" title="Выбрать аудио или видео файл (или перетащи в окно)">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" x2="12" y1="3" y2="15" />
+                </svg>
+                <span>Файл</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============================================================ -->
+        <!-- VIEW 3: LOOKDEV VIEWER (A/B COMPARISON & FLIPBOOK)           -->
+        <!-- ============================================================ -->
+        <div id="view-viewer" class="tool-view hidden" role="tabpanel" aria-labelledby="tab-tool-viewer">
+          <div class="render-header-wrap">
+            <header class="transcript-header">
+              <div class="header-title-block">
+                <div id="viewer-title" class="project-title-text">Просмотр и сравнение</div>
+                <div id="viewer-subtitle" class="project-path-sub">Сравнивай два рендера шторкой или проигрывай секвенции в Flipbook</div>
+              </div>
+
+              <div class="header-actions viewer-header-actions">
+                <div class="segmented" role="tablist" aria-label="Режим просмотра">
+                  <button id="btn-viewer-mode-ab" type="button" role="tab" aria-selected="true" class="seg-btn active" data-vmode="ab">A/B Сравнение</button>
+                  <button id="btn-viewer-mode-fb" type="button" role="tab" aria-selected="false" class="seg-btn" data-vmode="flipbook">Flipbook</button>
+                </div>
+
+                <div id="viewer-compare-mode-group" class="segmented" role="group" aria-label="Вид сравнения A/B">
+                  <button type="button" class="seg-btn viewer-cmp-btn active" data-cmp="wipe" title="Шторка (перетаскивай границу)">Шторка</button>
+                  <button type="button" class="seg-btn viewer-cmp-btn" data-cmp="side" title="Два кадра рядом с синхронным зумом">Рядом</button>
+                  <button type="button" class="seg-btn viewer-cmp-btn" data-cmp="diff" title="Визуальная разница пикселей |A - B|">Разница</button>
+                </div>
+
+                <div class="segmented" role="group" aria-label="Режим каналов">
+                  <button type="button" class="seg-btn viewer-chan-btn active" data-channel="rgb" title="RGB (R)">RGB</button>
+                  <button type="button" class="seg-btn viewer-chan-btn" data-channel="alpha" title="Альфа-канал (A)">Alpha</button>
+                  <button type="button" class="seg-btn viewer-chan-btn" data-channel="luma" title="Яркость Rec.709 (L)">Luma</button>
+                </div>
+
+                <select id="select-viewer-tm" class="select-input select-compact viewer-tm-select hidden" title="Tone Mapping для EXR/HDR" aria-label="EXR Tone Mapping">
+                  <option value="reinhard" selected>EXR: Reinhard</option>
+                  <option value="clamp">EXR: Clamp</option>
+                </select>
+
+                <div class="viewer-zoom-bar">
+                  <button id="btn-viewer-zoom-out" type="button" class="btn btn-secondary btn-xs" title="Уменьшить">-</button>
+                  <span id="viewer-zoom-label" class="viewer-zoom-val">100%</span>
+                  <button id="btn-viewer-zoom-in" type="button" class="btn btn-secondary btn-xs" title="Увеличить">+</button>
+                  <button id="btn-viewer-zoom-100" type="button" class="btn btn-ghost btn-xs" title="Масштаб 100%">1:1</button>
+                  <button id="btn-viewer-zoom-fit" type="button" class="btn btn-secondary btn-xs" title="Вписать в окно (F)">Вписать</button>
+                </div>
+              </div>
+            </header>
+          </div>
+
+          <!-- Sub-view A/B -->
+          <div id="viewer-ab-pane" class="viewer-pane">
+            <div id="ab-stage" class="viewer-stage-wrap checkerboard-bg">
+              <canvas id="ab-canvas" class="viewer-canvas"></canvas>
+
+              <div id="ab-divider" class="ab-divider hidden" style="left: 50%">
+                <div class="ab-divider-line"></div>
+                <div class="ab-divider-handle" title="Перетащи для сравнения A и B">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="15 18 9 12 15 6" />
+                  </svg>
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </div>
+              </div>
+
+              <div id="ab-badge-a" class="viewer-corner-badge badge-left hidden">A</div>
+              <div id="ab-badge-b" class="viewer-corner-badge badge-right hidden">B</div>
+              <button id="ab-missing-slot-cta" type="button" class="btn btn-primary btn-sm ab-missing-slot-cta hidden" title="Добавить второй кадр для сравнения">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span id="ab-missing-slot-cta-label">Выбрать кадр B</span>
+              </button>
+              <div id="ab-alpha-notice" class="viewer-channel-notice hidden">Канал Alpha: у изображения нет прозрачности</div>
+
+              <div id="ab-empty-state" class="viewer-empty-card transcript-surface">
+                <div class="empty-icon-wrap">
+                  <svg class="icon-xl accent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                    <line x1="12" y1="4" x2="12" y2="20" />
+                  </svg>
+                </div>
+                <h2>A/B сравнение рендеров</h2>
+                <p>Выбери сразу 2 файла или перетащи их сюда (PNG, JPG, WebP, AVIF, BMP, TIFF, EXR, HDR). Колесо мыши масштабирует к курсору, клавиши 1/2 быстро переключают A и B.</p>
+                <div class="inline-actions">
+                  <button id="btn-ab-empty-both" type="button" class="btn btn-primary">Выбрать 2 кадра (A и B)</button>
+                  <button id="btn-ab-empty-a" type="button" class="btn btn-secondary">Кадр A</button>
+                  <button id="btn-ab-empty-b" type="button" class="btn btn-secondary">Кадр B</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="ab-meta-bar">
+              <button id="btn-ab-meta-a" type="button" class="ab-meta-col ab-meta-btn" title="Кликни, чтобы выбрать или заменить кадр A">
+                <span class="viewer-slot-badge">A</span>
+                <span id="ab-meta-a" class="ab-meta-text">Слот A не загружен (кликни, чтобы выбрать)</span>
+              </button>
+              <div class="ab-meta-sep"></div>
+              <button id="btn-ab-meta-b" type="button" class="ab-meta-col ab-meta-btn" title="Кликни, чтобы выбрать или заменить кадр B">
+                <span class="viewer-slot-badge badge-b">B</span>
+                <span id="ab-meta-b" class="ab-meta-text">Слот B не загружен (кликни, чтобы выбрать)</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Sub-view Flipbook -->
+          <div id="viewer-flipbook-pane" class="viewer-pane hidden">
+            <div id="fb-stage" class="viewer-stage-wrap checkerboard-bg">
+              <canvas id="fb-canvas" class="viewer-canvas"></canvas>
+
+              <div id="fb-frame-badge" class="viewer-corner-badge badge-left hidden">Кадр 0001</div>
+              <div id="fb-missing-overlay" class="fb-missing-overlay hidden">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="12" y1="8" x2="12" y2="12" />
+                  <line x1="12" y1="16" x2="12.01" y2="16" />
+                </svg>
+                <span id="fb-missing-text">Кадр отсутствует на диске</span>
+              </div>
+
+              <div id="fb-empty-state" class="viewer-empty-card transcript-surface">
+                <div class="empty-icon-wrap">
+                  <svg class="icon-xl accent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="4" width="20" height="16" rx="2" />
+                    <polygon points="10 9 15 12 10 15 10 9" />
+                  </svg>
+                </div>
+                <h2>Flipbook просмотр секвенций</h2>
+                <p>Выбери папку с рендером или перетащи любой кадр (PNG, JPG, EXR, TIFF, WebP). Программа подхватит всю последовательность и покажет пропущенные кадры на таймлайне.</p>
+                <div class="inline-actions">
+                  <button id="btn-fb-empty-folder" type="button" class="btn btn-primary">Выбрать папку</button>
+                  <button id="btn-fb-empty-file" type="button" class="btn btn-secondary">Выбрать кадр</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="fb-dock-wrap">
+              <div class="floating-dock fb-dock">
+                <div class="fb-transport">
+                  <button id="btn-fb-prev" type="button" class="btn-icon" title="Предыдущий кадр (Стрелка влево)" aria-label="Предыдущий кадр">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="19 20 9 12 19 4 19 20" />
+                      <line x1="5" y1="19" x2="5" y2="5" />
+                    </svg>
+                  </button>
+                  <button id="btn-fb-play" type="button" class="btn btn-primary btn-sm fb-play-btn" title="Воспроизведение / пауза (Пробел)">
+                    <svg id="fb-icon-play" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="6 4 20 12 6 20 6 4" />
+                    </svg>
+                    <svg id="fb-icon-pause" class="icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="6" y="4" width="4" height="16" rx="1" />
+                      <rect x="14" y="4" width="4" height="16" rx="1" />
+                    </svg>
+                  </button>
+                  <button id="btn-fb-next" type="button" class="btn-icon" title="Следующий кадр (Стрелка вправо)" aria-label="Следующий кадр">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="5 4 15 12 5 20 5 4" />
+                      <line x1="19" y1="5" x2="19" y2="19" />
+                    </svg>
+                  </button>
+                  <button id="btn-fb-loop" type="button" class="btn-icon active-toggle" title="Зацикливание (Loop)" aria-label="Зацикливание">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="17 1 21 5 17 9" />
+                      <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                      <polyline points="7 23 3 19 7 15" />
+                      <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div class="fb-timeline-col">
+                  <div class="fb-timeline-meta">
+                    <span id="fb-cur-frame-text" class="fb-cur-frame-text">Нет секвенции</span>
+                    <span id="fb-missing-hint" class="fb-missing-hint hidden"></span>
+                  </div>
+                  <div id="fb-timeline-wrap" class="fb-timeline-wrap" title="Кликни или потяни для перемотки по кадрам">
+                    <canvas id="fb-timeline-canvas" class="fb-timeline-canvas" height="18"></canvas>
+                  </div>
+                </div>
+
+                <div class="fb-right-controls">
+                  <select id="select-fb-fps" class="select-input select-compact fb-fps-select" aria-label="Кадров в секунду">
+                    <option value="24" selected>24 FPS</option>
+                    <option value="25">25 FPS</option>
+                    <option value="30">30 FPS</option>
+                    <option value="60">60 FPS</option>
+                  </select>
+                  <button id="btn-fb-to-converter" type="button" class="btn btn-secondary btn-sm" title="Передать текущую секвенцию в Конвертер" disabled>
+                    Собрать в видео
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============================================================ -->
+        <!-- VIEW 4: CONVERTER & BATCH PROCESSING                         -->
+        <!-- ============================================================ -->
+        <div id="view-converter" class="tool-view hidden" role="tabpanel" aria-labelledby="tab-tool-converter">
+          <div class="render-header-wrap">
+            <header class="transcript-header">
+              <div class="header-title-block">
+                <div id="conv-title" class="project-title-text">Конвертер файлов</div>
+                <div id="conv-subtitle" class="project-path-sub">Фото, видео, секвенции и аудио с предпросмотром и пресетами</div>
+              </div>
+
+              <div class="header-actions">
+                <div class="segmented" role="tablist" aria-label="Режим конвертера">
+                  <button id="btn-conv-mode-images" type="button" role="tab" aria-selected="true" class="seg-btn active" data-cmode="images">Фото</button>
+                  <button id="btn-conv-mode-video" type="button" role="tab" aria-selected="false" class="seg-btn" data-cmode="video">Видео и секвенции</button>
+                  <button id="btn-conv-mode-audio" type="button" role="tab" aria-selected="false" class="seg-btn" data-cmode="audio">Аудио</button>
+                </div>
+              </div>
+            </header>
+
+            <!-- Website-style From -> To quick format bar -->
+            <div id="conv-from-to-bar" class="conv-from-to-bar">
+              <div class="conv-ft-group">
+                <label for="select-conv-from" class="conv-ft-label">Из</label>
+                <select id="select-conv-from" class="select-input select-compact conv-ft-select">
+                  <optgroup label="Фото и графика">
+                    <option value="img:any" selected>Любое фото (PNG, JPG, WebP, AVIF, EXR...)</option>
+                    <option value="img:PNG">PNG</option>
+                    <option value="img:JPEG">JPEG / JPG</option>
+                    <option value="img:WEBP">WebP</option>
+                    <option value="img:AVIF">AVIF</option>
+                    <option value="img:GIF">GIF</option>
+                    <option value="img:TIFF">TIFF</option>
+                    <option value="img:BMP">BMP</option>
+                    <option value="img:ICO">ICO</option>
+                    <option value="img:TGA">TGA</option>
+                    <option value="img:DDS">DDS</option>
+                    <option value="img:PSD">PSD</option>
+                    <option value="img:EXR">EXR / HDR</option>
+                  </optgroup>
+                  <optgroup label="Видео и секвенции">
+                    <option value="vid:any">Любое видео (MP4, MOV, MKV, AVI, WebM...)</option>
+                    <option value="vid:seq">Секвенция кадров (папка рендера)</option>
+                    <option value="vid:MP4">MP4</option>
+                    <option value="vid:MOV">MOV</option>
+                    <option value="vid:MKV">MKV</option>
+                    <option value="vid:WebM">WebM</option>
+                    <option value="vid:AVI">AVI</option>
+                  </optgroup>
+                  <optgroup label="Аудио">
+                    <option value="aud:any">Любое аудио (MP3, WAV, FLAC, M4A, OGG...)</option>
+                    <option value="aud:MP3">MP3</option>
+                    <option value="aud:WAV">WAV</option>
+                    <option value="aud:FLAC">FLAC</option>
+                    <option value="aud:M4A">M4A / AAC</option>
+                    <option value="aud:OGG">OGG / Opus</option>
+                  </optgroup>
+                </select>
+              </div>
+
+              <svg class="icon conv-ft-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="5" y1="12" x2="19" y2="12" />
+                <polyline points="12 5 19 12 12 19" />
+              </svg>
+
+              <div class="conv-ft-group">
+                <label for="select-conv-to" class="conv-ft-label">В</label>
+                <select id="select-conv-to" class="select-input select-compact conv-ft-select"></select>
+              </div>
+
+              <button id="btn-conv-bar-add" type="button" class="btn btn-primary btn-sm conv-ft-add-btn">
+                Выбрать файл
+              </button>
+            </div>
+          </div>
+
+          <!-- Converter Sub-view 1: Images & Textures -->
+          <div id="converter-images-pane" class="conv-subview">
+            <div class="workspace-scroll">
+              <div class="render-column">
+                <div class="conv-split-top">
+                  <section class="panel-card transcript-surface conv-queue-card">
+                    <div class="panel-head">
+                      <div class="panel-head-left">
+                        <h3>Очередь изображений</h3>
+                        <span id="conv-img-count-badge" class="badge-muted">0</span>
+                      </div>
+                      <div class="inline-actions">
+                        <button id="btn-conv-add-images-main" type="button" class="btn btn-secondary btn-sm">Добавить файлы</button>
+                        <button id="btn-conv-clear-images-main" type="button" class="btn btn-ghost btn-sm">Очистить</button>
+                      </div>
+                    </div>
+                    <div id="conv-images-list" class="conv-queue-list">
+                      <div class="conv-empty-drop">
+                        Перетащи изображения (PNG, JPG, WebP, AVIF, GIF, TIFF, BMP, ICO, TGA, DDS, PSD, EXR, HDR) сюда или нажми «Добавить файлы»
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- Live Selected Image Preview -->
+                  <div class="panel-resizer panel-resizer-x conv-split-resizer" role="separator" aria-orientation="vertical" aria-label="Изменить пропорцию очереди и предпросмотра" aria-valuemin="30" aria-valuemax="72" aria-valuenow="57" tabindex="0" title="Потяни, чтобы изменить пропорцию (двойной клик - сброс)"></div>
+                  <section id="conv-img-preview-card" class="panel-card transcript-surface conv-preview-card">
+                    <div class="panel-head">
+                      <div class="panel-head-left">
+                        <h3>Предпросмотр</h3>
+                        <span id="conv-img-preview-name" class="setting-desc">Файл не выбран</span>
+                      </div>
+                      <div id="conv-img-prev-switch" class="segmented hidden" role="group" aria-label="Исходник или результат">
+                        <button id="btn-conv-prev-orig" type="button" class="seg-btn active">Исходник</button>
+                        <button id="btn-conv-prev-out" type="button" class="seg-btn">Результат</button>
+                      </div>
+                    </div>
+                    <div id="conv-img-preview-stage" class="conv-preview-stage checkerboard-bg">
+                      <img id="conv-img-preview-el" class="conv-preview-img hidden" alt="Предпросмотр выбранного изображения" />
+                      <div id="conv-img-preview-empty" class="conv-preview-empty">
+                        Выбери файл в очереди, чтобы увидеть превью
+                      </div>
+                    </div>
+                    <div class="conv-preview-footer">
+                      <div id="conv-img-preview-meta" class="conv-preview-meta"></div>
+                      <div class="inline-actions">
+                        <button id="btn-conv-prev-upscale" type="button" class="btn btn-ghost btn-xs hidden">Апскейл</button>
+                        <button id="btn-conv-prev-palette" type="button" class="btn btn-ghost btn-xs hidden">Палитра</button>
+                        <button id="btn-conv-prev-compare" type="button" class="btn btn-secondary btn-xs hidden">Сравнить A/B</button>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+
+                <section class="panel-card transcript-surface">
+                  <div class="panel-head">
+                    <div class="panel-head-left">
+                      <h3>Параметры обработки</h3>
+                      <span id="conv-img-summary-pill" class="meta-pill">PNG</span>
+                    </div>
+                  </div>
+
+                  <div class="quality-grid">
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-img-format">Формат вывода</label>
+                      </div>
+                      <select id="select-conv-img-format" class="select-input select-compact">
+                        <option value="PNG">PNG (без потерь, альфа)</option>
+                        <option value="JPEG">JPEG / JPG (компактный)</option>
+                        <option value="WEBP">WebP (веб + альфа)</option>
+                        <option value="AVIF">AVIF (современное сжатие)</option>
+                        <option value="TIFF">TIFF (печать и композ)</option>
+                        <option value="BMP">BMP (без сжатия)</option>
+                        <option value="ICO">ICO (иконка Windows / favicon)</option>
+                        <option value="GIF">GIF (статичный / 256 цветов)</option>
+                        <option value="TGA">TGA (3D / игровые текстуры)</option>
+                        <option value="DDS">DDS (DirectX текстуры)</option>
+                        <option value="QOI">QOI (быстрый lossless)</option>
+                        <option value="PDF">PDF (документ со страницей)</option>
+                      </select>
+                      <div id="conv-quality-wrap" class="conv-sub-field hidden">
+                        <div class="q-label-row">
+                          <label for="range-conv-quality">Качество сжатия</label>
+                          <span id="val-conv-quality" class="range-val-inline">90%</span>
+                        </div>
+                        <input id="range-conv-quality" type="range" min="10" max="100" step="1" value="90" />
+                      </div>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-resize-mode">Изменение размера</label>
+                      </div>
+                      <select id="select-conv-resize-mode" class="select-input select-compact">
+                        <option value="none">Без изменений</option>
+                        <option value="width">По ширине (пропорции)</option>
+                        <option value="height">По высоте (пропорции)</option>
+                        <option value="percent">В процентах (%)</option>
+                        <option value="preset">3D-текстура (макс. сторона)</option>
+                      </select>
+                      <div id="conv-resize-value-wrap" class="conv-sub-field hidden">
+                        <div class="q-label-row">
+                          <label id="lbl-conv-resize-val" for="num-conv-resize-val">Значение</label>
+                          <input id="num-conv-resize-val" class="num-mini" type="number" min="1" max="16384" value="2048" />
+                        </div>
+                        <div id="conv-texture-chips" class="preset-chips hidden">
+                          <button type="button" class="chip" data-tex-size="512">512</button>
+                          <button type="button" class="chip" data-tex-size="1024">1024</button>
+                          <button type="button" class="chip" data-tex-size="2048">2048</button>
+                          <button type="button" class="chip" data-tex-size="4096">4096</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="toggle-conv-remove-bg">Удаление фона (ONNX)</label>
+                        <label class="switch switch-sm">
+                          <input id="toggle-conv-remove-bg" type="checkbox" />
+                          <span class="slider"></span>
+                        </label>
+                      </div>
+                      <div class="conv-model-row">
+                        <span id="conv-bg-model-badge" class="meta-pill meta-pill-off">Модель u2netp не скачана</span>
+                        <button id="btn-conv-download-model" type="button" class="btn btn-secondary btn-xs">Скачать</button>
+                        <button id="btn-conv-cancel-model" type="button" class="btn btn-danger btn-xs hidden">Отмена</button>
+                      </div>
+                      <div id="conv-model-progress-text" class="setting-desc">Локальная вырезка в PNG с прозрачностью (~4.7 МБ, скачивается один раз)</div>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-exr-tm">EXR / HDR Tone Mapping</label>
+                      </div>
+                      <select id="select-conv-exr-tm" class="select-input select-compact">
+                        <option value="reinhard">Reinhard + sRGB (мягкие блики)</option>
+                        <option value="clamp">Linear Clamp + sRGB</option>
+                      </select>
+                      <span class="setting-desc">Применяется автоматически для .exr и .hdr файлов</span>
+                    </div>
+
+                    <div class="q-item conv-item-wide">
+                      <div class="q-label-row">
+                        <label for="select-conv-out-mode">Куда сохранять</label>
+                      </div>
+                      <div class="conv-output-row">
+                        <select id="select-conv-out-mode" class="select-input select-compact">
+                          <option value="same_dir">В ту же папку (с суффиксом)</option>
+                          <option value="custom_dir">В выбранную папку</option>
+                        </select>
+                        <input id="input-conv-suffix" class="text-input conv-suffix-input" type="text" value="_conv" placeholder="_conv" title="Суффикс имени файла" />
+                        <div id="conv-custom-dir-wrap" class="conv-dir-picker hidden">
+                          <input id="input-conv-out-dir" class="text-input" type="text" readonly placeholder="Выбери папку вывода..." />
+                          <button id="btn-conv-pick-out-dir" type="button" class="btn btn-secondary btn-sm">Папка</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <!-- Color Palette Extractor -->
+                <section class="panel-card transcript-surface">
+                  <div class="panel-head">
+                    <div class="panel-head-left">
+                      <h3>Цветовая палитра</h3>
+                      <span id="conv-palette-file-label" class="setting-desc">Выбери файл в очереди и нажми «Палитра»</span>
+                    </div>
+                    <div class="inline-actions">
+                      <label class="setting-desc" for="select-palette-count">Цветов:</label>
+                      <select id="select-palette-count" class="select-input select-compact conv-mini-select">
+                        <option value="5">5</option>
+                        <option value="6" selected>6</option>
+                        <option value="7">7</option>
+                        <option value="8">8</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div id="conv-palette-swatches" class="palette-swatches">
+                    <div class="conv-empty-drop">Нажми «Палитра» на любом файле очереди, чтобы получить HEX и RGB цвета</div>
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            <div class="dock-wrap">
+              <div class="floating-dock render-dock">
+                <div class="dock-controls">
+                  <button id="btn-conv-img-start" type="button" class="btn btn-primary dock-main-btn">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="6 4 20 12 6 20 6 4" />
+                    </svg>
+                    <span>Конвертировать</span>
+                  </button>
+                  <button id="btn-conv-img-cancel" type="button" class="btn btn-danger btn-sm hidden">Отмена</button>
+                </div>
+                <div class="dock-status-col">
+                  <div class="dock-status-top">
+                    <span id="conv-img-status-text" class="dock-status-text">Готов к пакетной обработке</span>
+                    <span id="conv-img-counter" class="dock-sample-text"></span>
+                  </div>
+                  <div class="progress-track">
+                    <div id="conv-img-progress-fill" class="progress-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+                <div class="dock-right">
+                  <button id="btn-conv-img-open-dir" type="button" class="btn btn-secondary btn-sm hidden">Открыть папку</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Converter Sub-view 2: Video & Sequences -->
+          <div id="converter-video-pane" class="conv-subview hidden">
+            <div class="workspace-scroll">
+              <div class="render-column">
+                <div class="conv-split-top">
+                  <section class="panel-card transcript-surface conv-queue-card">
+                    <div class="panel-head">
+                      <div class="panel-head-left">
+                        <h3>Источник (секвенция или видео)</h3>
+                      </div>
+                      <div class="inline-actions">
+                        <button id="btn-conv-vid-pick-seq" type="button" class="btn btn-secondary btn-sm">Папка секвенции</button>
+                        <button id="btn-conv-vid-pick-file" type="button" class="btn btn-secondary btn-sm">Видеофайл</button>
+                      </div>
+                    </div>
+                    <div id="conv-video-source-box" class="conv-source-box">
+                      <div class="conv-empty-drop">
+                        Выбери папку с рендером (PNG/JPG/EXR), видеофайл (MP4, MOV, MKV, AVI, WebM, FLV, WMV, TS) или кликни по сцене из Blender слева
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- Live Video / Sequence Preview -->
+                  <div class="panel-resizer panel-resizer-x conv-split-resizer" role="separator" aria-orientation="vertical" aria-label="Изменить пропорцию источника и предпросмотра" aria-valuemin="30" aria-valuemax="72" aria-valuenow="57" tabindex="0" title="Потяни, чтобы изменить пропорцию (двойной клик - сброс)"></div>
+                  <section id="conv-vid-preview-card" class="panel-card transcript-surface conv-preview-card">
+                    <div class="panel-head">
+                      <div class="panel-head-left">
+                        <h3>Предпросмотр</h3>
+                        <span id="conv-vid-preview-label" class="setting-desc">Источник не выбран</span>
+                      </div>
+                      <div class="inline-actions">
+                        <button id="btn-conv-vid-flipbook" type="button" class="btn btn-secondary btn-xs hidden">Открыть во Flipbook</button>
+                      </div>
+                    </div>
+                    <div id="conv-vid-preview-stage" class="conv-preview-stage checkerboard-bg">
+                      <video id="conv-vid-preview-player" class="conv-preview-video hidden" controls preload="metadata"></video>
+                      <img id="conv-vid-preview-poster" class="conv-preview-img hidden" alt="Превью кадра видео" />
+                      <div id="conv-vid-preview-empty" class="conv-preview-empty">
+                        Выбери видеофайл или папку секвенции для предпросмотра
+                      </div>
+                    </div>
+                    <div id="conv-seq-scrubber-bar" class="conv-seq-scrubber hidden">
+                      <input id="range-conv-seq-scrub" type="range" min="0" max="0" step="1" value="0" aria-label="Кадр предпросмотра" />
+                      <span id="conv-seq-scrub-label" class="range-val-inline">Кадр 1</span>
+                    </div>
+                  </section>
+                </div>
+
+                <section class="panel-card transcript-surface">
+                  <div class="panel-head">
+                    <div class="panel-head-left">
+                      <h3>Формат и параметры экспорта</h3>
+                    </div>
+                  </div>
+
+                  <div class="quality-grid conv-video-opts-grid">
+                    <div class="q-item conv-item-wide">
+                      <div class="q-label-row">
+                        <label for="select-conv-vid-preset">Выходной формат / кодек</label>
+                      </div>
+                      <select id="select-conv-vid-preset" class="select-input select-compact">
+                        <optgroup label="Видео (универсальное)">
+                          <option value="mp4_h264" selected>MP4 (H.264) - универсальный, веб, Telegram</option>
+                          <option value="mp4_h265">MP4 (H.265 / HEVC) - меньше вес при том же качестве</option>
+                          <option value="mp4_av1">MP4 (AV1) - максимальное сжатие</option>
+                          <option value="mkv_h264">MKV (H.264) - универсальный контейнер</option>
+                          <option value="mkv_h265">MKV (H.265 / HEVC)</option>
+                          <option value="mov_h264">MOV (H.264) - QuickTime</option>
+                          <option value="avi_mpeg4">AVI (MPEG-4) - старые плееры</option>
+                        </optgroup>
+                        <optgroup label="Монтаж и прозрачность (3D / VFX)">
+                          <option value="prores_422_hq">MOV ProRes 422 HQ (10-bit монтаж)</option>
+                          <option value="prores_4444">MOV ProRes 4444 (10-bit + альфа-канал)</option>
+                          <option value="webm_vp9">WebM (VP9 + альфа-канал)</option>
+                          <option value="webm_av1">WebM (AV1 для веба)</option>
+                        </optgroup>
+                        <optgroup label="Анимация">
+                          <option value="gif">GIF анимация</option>
+                          <option value="webp_anim">Анимированный WebP (альфа + малый вес)</option>
+                        </optgroup>
+                        <optgroup label="Извлечь аудиодорожку из видео">
+                          <option value="audio_mp3">Аудио MP3</option>
+                          <option value="audio_wav">Аудио WAV (без сжатия)</option>
+                          <option value="audio_flac">Аудио FLAC (lossless)</option>
+                          <option value="audio_m4a">Аудио M4A (AAC)</option>
+                          <option value="audio_aac">Аудио AAC</option>
+                          <option value="audio_ogg">Аудио OGG (Vorbis)</option>
+                          <option value="audio_opus">Аудио Opus</option>
+                        </optgroup>
+                      </select>
+                    </div>
+
+                    <div id="conv-opt-fps" class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-seq-fps">Частота кадров (FPS)</label>
+                      </div>
+                      <select id="select-conv-seq-fps" class="select-input select-compact">
+                        <option value="24" selected>24 FPS (кино)</option>
+                        <option value="25">25 FPS (PAL)</option>
+                        <option value="30">30 FPS (веб)</option>
+                        <option value="60">60 FPS (плавный)</option>
+                      </select>
+                    </div>
+
+                    <div id="conv-opt-resolution" class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-vid-height">Разрешение (высота)</label>
+                        <label class="check-mini" title="Убрать звуковую дорожку из итогового видео">
+                          <input id="chk-conv-mute-audio" type="checkbox" />
+                          <span>Без звука</span>
+                        </label>
+                      </div>
+                      <select id="select-conv-vid-height" class="select-input select-compact">
+                        <option value="0" selected>Оригинал</option>
+                        <option value="2160">4K (2160p)</option>
+                        <option value="1440">2K (1440p)</option>
+                        <option value="1080">Full HD (1080p)</option>
+                        <option value="720">HD (720p)</option>
+                        <option value="480">SD (480p)</option>
+                      </select>
+                    </div>
+
+                    <div id="conv-opt-h264" class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-crf">Качество (CRF)</label>
+                        <label class="check-mini" title="Сжать файл под целевой объём в мегабайтах">
+                          <input id="chk-conv-target-mb" type="checkbox" />
+                          <span>Под размер</span>
+                        </label>
+                      </div>
+                      <select id="select-conv-crf" class="select-input select-compact">
+                        <option value="16">Максимальное (CRF 16)</option>
+                        <option value="20" selected>Высокое (CRF 20)</option>
+                        <option value="24">Сбалансированное (CRF 24)</option>
+                        <option value="28">Компактное (CRF 28)</option>
+                      </select>
+                      <div id="conv-target-mb-wrap" class="conv-sub-field hidden">
+                        <div class="q-label-row">
+                          <label for="num-conv-target-mb">Целевой размер (МБ)</label>
+                          <input id="num-conv-target-mb" class="num-mini" type="number" min="1" max="4000" value="20" />
+                        </div>
+                        <div class="preset-chips">
+                          <button type="button" class="chip" data-target-mb="8">8 МБ</button>
+                          <button type="button" class="chip" data-target-mb="20">20 МБ</button>
+                          <button type="button" class="chip" data-target-mb="50">50 МБ</button>
+                          <button type="button" class="chip" data-target-mb="100">100 МБ</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="conv-opt-gif" class="q-item hidden">
+                      <div class="q-label-row">
+                        <label for="select-conv-gif-fps">Параметры анимации</label>
+                      </div>
+                      <div class="dual-select">
+                        <select id="select-conv-gif-fps" class="select-input select-compact">
+                          <option value="10">10 FPS</option>
+                          <option value="12">12 FPS</option>
+                          <option value="15" selected>15 FPS</option>
+                          <option value="24">24 FPS</option>
+                        </select>
+                        <select id="select-conv-gif-width" class="select-input select-compact">
+                          <option value="320">Ширина 320 px</option>
+                          <option value="480" selected>Ширина 480 px</option>
+                          <option value="640">Ширина 640 px</option>
+                          <option value="800">Ширина 800 px</option>
+                          <option value="0">Оригинал</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div id="conv-opt-vid-audio-br" class="q-item hidden">
+                      <div class="q-label-row">
+                        <label for="select-conv-vid-audio-br">Битрейт аудио</label>
+                      </div>
+                      <select id="select-conv-vid-audio-br" class="select-input select-compact">
+                        <option value="128">128 кбит/с</option>
+                        <option value="192" selected>192 кбит/с</option>
+                        <option value="256">256 кбит/с</option>
+                        <option value="320">320 кбит/с</option>
+                      </select>
+                    </div>
+
+                    <div id="conv-opt-vid-exr" class="q-item hidden">
+                      <div class="q-label-row">
+                        <label for="select-conv-vid-exr-tm">EXR / HDR Tone Mapping</label>
+                      </div>
+                      <select id="select-conv-vid-exr-tm" class="select-input select-compact">
+                        <option value="reinhard">Reinhard + sRGB (мягкие блики)</option>
+                        <option value="clamp">Linear Clamp + sRGB</option>
+                      </select>
+                    </div>
+
+                    <div class="q-item conv-item-wide">
+                      <div class="q-label-row">
+                        <label for="input-conv-vid-name">Имя и папка сохранения</label>
+                      </div>
+                      <div class="conv-output-row">
+                        <input id="input-conv-vid-name" class="text-input conv-name-input" type="text" placeholder="Авто по источнику" />
+                        <div class="conv-dir-picker">
+                          <input id="input-conv-vid-dir" class="text-input" type="text" readonly placeholder="Папка источника (по умолчанию)" />
+                          <button id="btn-conv-vid-clear-dir" type="button" class="btn-icon btn-icon-xs hidden" title="Сбросить на папку источника" aria-label="Сбросить папку">
+                            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                          </button>
+                          <button id="btn-conv-vid-pick-dir" type="button" class="btn btn-secondary btn-sm">Папка</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section id="conv-video-result-banner" class="conv-result-banner transcript-surface hidden">
+                  <div class="conv-result-info">
+                    <strong id="conv-result-title">Готово</strong>
+                    <span id="conv-result-meta" class="setting-desc"></span>
+                  </div>
+                  <div class="inline-actions">
+                    <button id="btn-conv-result-transcribe" type="button" class="btn btn-primary btn-sm hidden">
+                      Открыть в Аудио в текст
+                    </button>
+                    <button id="btn-conv-result-open-dir" type="button" class="btn btn-secondary btn-sm">
+                      Открыть папку
+                    </button>
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            <div class="dock-wrap">
+              <div class="floating-dock render-dock">
+                <div class="dock-controls">
+                  <button id="btn-conv-vid-start" type="button" class="btn btn-primary dock-main-btn">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="6 4 20 12 6 20 6 4" />
+                    </svg>
+                    <span>Собрать / Экспорт</span>
+                  </button>
+                  <button id="btn-conv-vid-cancel" type="button" class="btn btn-danger btn-sm hidden">Отмена</button>
+                </div>
+                <div class="dock-status-col">
+                  <div class="dock-status-top">
+                    <span id="conv-vid-status-text" class="dock-status-text">Выбери источник для сборки или конвертации</span>
+                    <span id="conv-vid-counter" class="dock-sample-text"></span>
+                  </div>
+                  <div class="progress-track">
+                    <div id="conv-vid-progress-fill" class="progress-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+                <div class="dock-right">
+                  <span id="conv-vid-timer" class="dock-timer">00:00</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Converter Sub-view 3: Audio Batch -->
+          <div id="converter-audio-pane" class="conv-subview hidden">
+            <div class="workspace-scroll">
+              <div class="render-column">
+                <div class="conv-split-top">
+                  <section class="panel-card transcript-surface conv-queue-card">
+                    <div class="panel-head">
+                      <div class="panel-head-left">
+                        <h3>Очередь аудио</h3>
+                        <span id="conv-aud-count-badge" class="badge-muted">0</span>
+                      </div>
+                      <div class="inline-actions">
+                        <button id="btn-conv-add-audio-main" type="button" class="btn btn-secondary btn-sm">Добавить файлы</button>
+                        <button id="btn-conv-clear-audio-main" type="button" class="btn btn-ghost btn-sm">Очистить</button>
+                      </div>
+                    </div>
+                    <div id="conv-audio-list" class="conv-queue-list">
+                      <div class="conv-empty-drop">
+                        Перетащи аудио или видео файлы (MP3, WAV, FLAC, M4A, AAC, OGG, Opus, WMA, AIFF, MP4, MKV) сюда или нажми «Добавить файлы»
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- Live Audio Preview -->
+                  <div class="panel-resizer panel-resizer-x conv-split-resizer" role="separator" aria-orientation="vertical" aria-label="Изменить пропорцию очереди и прослушивания" aria-valuemin="30" aria-valuemax="72" aria-valuenow="57" tabindex="0" title="Потяни, чтобы изменить пропорцию (двойной клик - сброс)"></div>
+                  <section id="conv-aud-preview-card" class="panel-card transcript-surface conv-preview-card">
+                    <div class="panel-head">
+                      <div class="panel-head-left">
+                        <h3>Прослушивание</h3>
+                        <span id="conv-aud-preview-name" class="setting-desc">Файл не выбран</span>
+                      </div>
+                      <div id="conv-aud-prev-switch" class="segmented hidden" role="group" aria-label="Исходник или результат">
+                        <button id="btn-conv-aud-prev-orig" type="button" class="seg-btn active">Исходник</button>
+                        <button id="btn-conv-aud-prev-out" type="button" class="seg-btn">Результат</button>
+                      </div>
+                    </div>
+                    <div class="conv-audio-preview-body">
+                      <audio id="conv-audio-player" class="conv-audio-player hidden" controls preload="metadata"></audio>
+                      <div id="conv-aud-preview-empty" class="conv-preview-empty">
+                        Выбери файл в очереди, чтобы прослушать его перед конвертацией
+                      </div>
+                      <div id="conv-aud-preview-meta" class="conv-preview-meta"></div>
+                      <div class="inline-actions">
+                        <button id="btn-conv-aud-transcribe" type="button" class="btn btn-secondary btn-xs hidden">Открыть в Аудио в текст</button>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+
+                <section class="panel-card transcript-surface">
+                  <div class="panel-head">
+                    <div class="panel-head-left">
+                      <h3>Параметры аудио</h3>
+                      <span id="conv-aud-summary-pill" class="meta-pill">MP3 · 192 кбит/с</span>
+                    </div>
+                  </div>
+
+                  <div class="quality-grid">
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-aud-format">Формат вывода</label>
+                      </div>
+                      <select id="select-conv-aud-format" class="select-input select-compact">
+                        <option value="mp3" selected>MP3 (универсальный)</option>
+                        <option value="wav">WAV (PCM без сжатия)</option>
+                        <option value="flac">FLAC (сжатие без потерь)</option>
+                        <option value="m4a">M4A (AAC, Apple / веб)</option>
+                        <option value="aac">AAC (ADTS)</option>
+                        <option value="ogg">OGG (Vorbis)</option>
+                        <option value="opus">Opus (сверхкомпактный, голос)</option>
+                      </select>
+                    </div>
+
+                    <div id="conv-aud-bitrate-wrap" class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-aud-bitrate">Битрейт</label>
+                      </div>
+                      <select id="select-conv-aud-bitrate" class="select-input select-compact">
+                        <option value="96">96 кбит/с (голос)</option>
+                        <option value="128">128 кбит/с (компактный)</option>
+                        <option value="192" selected>192 кбит/с (стандарт)</option>
+                        <option value="256">256 кбит/с (высокий)</option>
+                        <option value="320">320 кбит/с (максимальный)</option>
+                      </select>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-conv-aud-rate">Частота и каналы</label>
+                      </div>
+                      <div class="dual-select">
+                        <select id="select-conv-aud-rate" class="select-input select-compact">
+                          <option value="0" selected>Частота: как в исходнике</option>
+                          <option value="48000">48 кГц (видео / студия)</option>
+                          <option value="44100">44.1 кГц (CD)</option>
+                          <option value="24000">24 кГц (подкаст)</option>
+                          <option value="16000">16 кГц (голос / Whisper)</option>
+                        </select>
+                        <select id="select-conv-aud-channels" class="select-input select-compact">
+                          <option value="0" selected>Каналы: авто</option>
+                          <option value="2">Стерео (2)</option>
+                          <option value="1">Моно (1)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="q-item conv-item-wide">
+                      <div class="q-label-row">
+                        <label for="select-conv-aud-out-mode">Куда сохранять</label>
+                      </div>
+                      <div class="conv-output-row">
+                        <select id="select-conv-aud-out-mode" class="select-input select-compact">
+                          <option value="same_dir">В ту же папку (с суффиксом)</option>
+                          <option value="custom_dir">В выбранную папку</option>
+                        </select>
+                        <input id="input-conv-aud-suffix" class="text-input conv-suffix-input" type="text" value="_conv" placeholder="_conv" title="Суффикс имени файла" />
+                        <div id="conv-aud-custom-dir-wrap" class="conv-dir-picker hidden">
+                          <input id="input-conv-aud-out-dir" class="text-input" type="text" readonly placeholder="Выбери папку вывода..." />
+                          <button id="btn-conv-aud-clear-dir" type="button" class="btn-icon btn-icon-xs hidden" title="Сбросить папку" aria-label="Сбросить папку">
+                            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                          </button>
+                          <button id="btn-conv-aud-pick-dir" type="button" class="btn btn-secondary btn-sm">Папка</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            <div class="dock-wrap">
+              <div class="floating-dock render-dock">
+                <div class="dock-controls">
+                  <button id="btn-conv-aud-start" type="button" class="btn btn-primary dock-main-btn">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="6 4 20 12 6 20 6 4" />
+                    </svg>
+                    <span>Конвертировать</span>
+                  </button>
+                  <button id="btn-conv-aud-cancel" type="button" class="btn btn-danger btn-sm hidden">Отмена</button>
+                </div>
+                <div class="dock-status-col">
+                  <div class="dock-status-top">
+                    <span id="conv-aud-status-text" class="dock-status-text">Готов к пакетной конвертации аудио</span>
+                    <span id="conv-aud-counter" class="dock-sample-text"></span>
+                  </div>
+                  <div class="progress-track">
+                    <div id="conv-aud-progress-fill" class="progress-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+                <div class="dock-right">
+                  <button id="btn-conv-aud-open-dir" type="button" class="btn btn-secondary btn-sm hidden">Открыть папку</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============================================================ -->
+        <!-- VIEW 5: LOCAL AI UPSCALER (F-03)                             -->
+        <!-- ============================================================ -->
+        <div id="view-upscaler" class="tool-view hidden" role="tabpanel" aria-labelledby="tab-tool-upscaler">
+          <div class="render-header-wrap">
+            <header class="transcript-header">
+              <div class="header-title-block">
+                <div id="up-selected-title" class="project-title-text">Очередь апскейла пуста</div>
+                <div id="up-selected-sub" class="project-path-sub">Добавь 1 или несколько изображений для локального AI-апскейла 2x / 4x</div>
+              </div>
+              <div class="header-actions">
+                <span id="up-pill-model" class="meta-pill">RealESRGAN x4plus</span>
+                <span id="up-pill-face" class="meta-pill meta-pill-off hidden">Лица: выкл</span>
+                <span id="up-pill-hw" class="meta-pill">GPU</span>
+                <button id="btn-up-open-ab" type="button" class="btn btn-secondary btn-sm hidden">Открыть в A/B</button>
+                <button id="btn-up-to-conv" type="button" class="btn btn-ghost btn-sm hidden">В Конвертер</button>
+              </div>
+            </header>
+          </div>
+
+          <div id="up-render-busy-banner" class="shutdown-alert-banner hidden">
+            <div class="shutdown-alert-text">
+              <span>Сейчас идёт рендер Blender. Чтобы не переполнить видеопамять (VRAM), можно запустить апскейл на процессоре.</span>
+            </div>
+            <button id="btn-up-run-cpu" type="button" class="btn btn-secondary btn-sm">Запустить на CPU</button>
+          </div>
+
+          <div class="workspace-scroll">
+            <div class="render-column up-workspace-grid">
+              <!-- Live Preview Card -->
+              <section class="panel-card transcript-surface up-preview-card">
+                <div class="up-preview-bar">
+                  <div class="segmented" role="group" aria-label="Режим предпросмотра">
+                    <button id="btn-up-prev-orig" type="button" class="seg-btn active">Исходник</button>
+                    <button id="btn-up-prev-out" type="button" class="seg-btn" disabled>Результат</button>
+                    <button id="btn-up-prev-wipe" type="button" class="seg-btn" disabled>Шторка</button>
+                  </div>
+                  <div class="up-preview-actions">
+                    <button id="btn-up-download-current" type="button" class="btn btn-primary btn-xs hidden">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" y1="15" x2="12" y2="3" />
+                      </svg>
+                      <span id="btn-up-download-current-label">Скачать</span>
+                    </button>
+                    <button id="btn-up-stage-ab" type="button" class="btn btn-secondary btn-xs hidden">
+                      Открыть в A/B Просмотре (до 800%)
+                    </button>
+                  </div>
+                </div>
+
+                <div id="up-hdr-warning" class="up-hdr-warning hidden">
+                  Входной файл HDR/EXR: при апскейле применяется tone mapping Reinhard, результат сохраняется в SDR (PNG/TIFF/WebP).
+                </div>
+
+                <div class="up-preview-box">
+                  <div id="up-preview-empty" class="conv-preview-empty">
+                    Перетащи изображения или папку с текстурами/рендерами, чтобы начать локальный AI-апскейл
+                  </div>
+                  <div id="up-preview-stage" class="up-preview-stage hidden">
+                    <img id="up-preview-img-before" class="up-preview-img" alt="Исходник" />
+                    <img id="up-preview-img-after" class="up-preview-img hidden" alt="Результат апскейла" />
+                    <div id="up-wipe-handle" class="up-wipe-handle hidden" title="Потяни шторку влево или вправо">
+                      <span class="up-wipe-knob">↔</span>
+                    </div>
+                  </div>
+                </div>
+                <div id="up-preview-resizer" class="panel-resizer panel-resizer-y" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту предпросмотра" aria-valuemin="200" aria-valuemax="680" aria-valuenow="340" tabindex="0" title="Потяни, чтобы изменить высоту предпросмотра (двойной клик - сброс)"></div>
+              </section>
+
+              <!-- Face Restoration Card (CodeFormer / GFPGAN v1.4) -->
+              <section class="panel-card transcript-surface up-face-card">
+                <div class="panel-head">
+                  <h3>Восстановление лиц (для фото с людьми)</h3>
+                  <span id="up-face-active-badge" class="badge-muted">Выкл</span>
+                </div>
+                <div id="up-face-models-grid" class="up-face-grid"></div>
+                <div id="up-face-combo-warning" class="up-hdr-warning up-combo-warn hidden">
+                  <span>Для фото с людьми лучше выбрать <strong>RealESRGAN x4plus</strong> или <strong>4x NMKD-Siax</strong>: текущая модель даёт рваные контуры на волосах и фоне.</span>
+                  <button id="btn-up-switch-photo-model" type="button" class="btn btn-secondary btn-xs">Выбрать RealESRGAN x4plus</button>
+                </div>
+                <div id="up-face-controls" class="quality-grid hidden">
+                  <div class="q-item">
+                    <div class="q-label-row">
+                      <label for="range-up-face-strength">Сила восстановления лиц</label>
+                      <span id="val-up-face-strength" class="q-val">85%</span>
+                    </div>
+                    <input id="range-up-face-strength" type="range" min="10" max="100" step="5" value="85" />
+                    <span class="setting-desc">Насколько сильно смешивать восстановленное лицо с апскейлом</span>
+                  </div>
+                  <div id="up-face-fidelity-wrap" class="q-item">
+                    <div class="q-label-row">
+                      <label for="range-up-face-fidelity">Верность оригиналу (CodeFormer)</label>
+                      <span id="val-up-face-fidelity" class="q-val">0.55</span>
+                    </div>
+                    <input id="range-up-face-fidelity" type="range" min="0" max="1" step="0.05" value="0.55" />
+                    <span class="setting-desc">Меньше (0.2-0.4) = чище на сильном мыле · Больше (0.7-0.9) = ближе к исходным чертам</span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Output Parameters Card -->
+              <section class="panel-card transcript-surface">
+                <div class="panel-head">
+                  <h3>Параметры вывода</h3>
+                </div>
+                <div class="quality-grid">
+                  <div class="q-item">
+                    <div class="q-label-row">
+                      <label for="select-up-scale-mode">Итоговый масштаб</label>
+                    </div>
+                    <select id="select-up-scale-mode" class="select-input select-compact">
+                      <option value="4x">4x (максимум деталей)</option>
+                      <option value="2x">2x (компактно)</option>
+                      <option value="exact">Точный размер (длинная сторона)</option>
+                    </select>
+                  </div>
+
+                  <div id="up-exact-side-wrap" class="q-item hidden">
+                    <div class="q-label-row">
+                      <label for="num-up-exact-side">Целевая сторона (px)</label>
+                    </div>
+                    <input id="num-up-exact-side" class="text-input" type="number" min="64" max="16384" step="64" value="2048" />
+                  </div>
+
+                  <div class="q-item">
+                    <div class="q-label-row">
+                      <label for="select-up-format">Формат сохранения</label>
+                    </div>
+                    <select id="select-up-format" class="select-input select-compact">
+                      <option value="source">Как исходник</option>
+                      <option value="PNG">PNG (без потерь)</option>
+                      <option value="WEBP">WebP</option>
+                      <option value="JPEG">JPEG</option>
+                      <option value="TIFF">TIFF</option>
+                    </select>
+                  </div>
+
+                  <div id="up-quality-wrap" class="q-item">
+                    <div class="q-label-row">
+                      <label for="range-up-quality">Качество (WebP / JPEG)</label>
+                      <span id="val-up-quality" class="q-val">92%</span>
+                    </div>
+                    <input id="range-up-quality" type="range" min="10" max="100" step="2" value="92" />
+                  </div>
+
+                  <div class="q-item">
+                    <label class="checkbox-row">
+                      <input id="toggle-up-seamless" type="checkbox" />
+                      <span>Бесшовный режим (3D-текстуры PBR)</span>
+                    </label>
+                    <span class="setting-desc">Циклический паддинг краёв (wrap) убирает видимые швы при тайлинге</span>
+                  </div>
+
+                  <div class="q-item">
+                    <label class="checkbox-row">
+                      <input id="toggle-up-alpha" type="checkbox" checked />
+                      <span>Сохранять альфа-канал (прозрачность)</span>
+                    </label>
+                    <span class="setting-desc">Чистит ореол на прозрачных границах и сохраняет маску PNG/WebP</span>
+                  </div>
+
+                  <div class="q-item conv-item-wide">
+                    <div class="q-label-row">
+                      <label for="select-up-out-mode">Куда сохранять</label>
+                    </div>
+                    <div class="conv-output-row">
+                      <select id="select-up-out-mode" class="select-input select-compact">
+                        <option value="same_dir">Сразу в ту же папку (с суффиксом)</option>
+                        <option value="custom_dir">Сразу в выбранную папку</option>
+                        <option value="manual">Скачивание по кнопке (сначала предпросмотр)</option>
+                      </select>
+                      <input id="input-up-suffix" class="text-input conv-suffix-input" type="text" value="_4x" placeholder="_4x" title="Суффикс имени файла" />
+                      <div id="up-custom-dir-wrap" class="conv-dir-picker hidden">
+                        <input id="input-up-out-dir" class="text-input" type="text" readonly placeholder="Выбери папку вывода..." />
+                        <button id="btn-up-pick-out-dir" type="button" class="btn btn-secondary btn-sm">Папка</button>
+                      </div>
+                    </div>
+                    <span id="up-manual-save-hint" class="setting-desc hidden">Результат не записывается на диск автоматически. Сравни в шторке и нажми «Скачать» или «Скачать все».</span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Collapsible Performance Card -->
+              <section id="up-perf-panel" class="panel-card transcript-surface up-perf-panel collapsed">
+                <div class="panel-head">
+                  <button id="btn-up-perf-toggle" type="button" class="panel-collapse-btn" aria-expanded="false">
+                    <svg class="icon panel-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                    <span>Производительность и тайлинг (VRAM)</span>
+                  </button>
+                </div>
+                <div class="up-perf-body quality-grid">
+                  <div class="q-item">
+                    <div class="q-label-row">
+                      <label for="select-up-tile-size">Размер тайла</label>
+                    </div>
+                    <select id="select-up-tile-size" class="select-input select-compact">
+                      <option value="auto">Авто (512 GPU / 256 CPU)</option>
+                      <option value="256">256 px (экономия VRAM)</option>
+                      <option value="512">512 px (сбалансировано)</option>
+                      <option value="768">768 px (быстрее на 12+ ГБ)</option>
+                    </select>
+                  </div>
+                  <div class="q-item">
+                    <div class="q-label-row">
+                      <label for="select-up-overlap">Перекрытие тайлов</label>
+                    </div>
+                    <select id="select-up-overlap" class="select-input select-compact">
+                      <option value="16">16 px</option>
+                      <option value="24" selected>24 px (рекомендуется)</option>
+                      <option value="32">32 px</option>
+                    </select>
+                  </div>
+                  <div class="q-item">
+                    <div class="q-label-row">
+                      <label for="select-up-device">Устройство инференса</label>
+                    </div>
+                    <select id="select-up-device" class="select-input select-compact">
+                      <option value="auto">Авто (GPU при наличии)</option>
+                      <option value="gpu">Видеокарта (GPU)</option>
+                      <option value="cpu">Процессор (CPU)</option>
+                    </select>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <!-- Floating Upscaler Dock -->
+          <div class="dock-wrap">
+            <div class="floating-dock render-dock">
+              <div class="dock-controls">
+                <button id="btn-up-start" type="button" class="btn btn-primary dock-main-btn">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                  <span>Запустить апскейл</span>
+                </button>
+                <button id="btn-up-cancel" type="button" class="btn btn-danger btn-sm hidden">Отмена</button>
+              </div>
+              <div class="dock-status-col">
+                <div class="dock-status-top">
+                  <span id="up-status-text" class="dock-status-text">Готов к локальному AI-апскейлу</span>
+                  <span id="up-counter" class="dock-sample-text"></span>
+                </div>
+                <div class="progress-track">
+                  <div id="up-progress-fill" class="progress-fill" style="width: 0%"></div>
+                </div>
+              </div>
+              <div class="dock-right">
+                <button id="btn-up-dock-download" type="button" class="btn btn-primary btn-sm hidden">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span id="btn-up-dock-download-label">Скачать</span>
+                </button>
+                <button id="btn-up-dock-download-all" type="button" class="btn btn-secondary btn-sm hidden">Скачать все</button>
+                <button id="btn-up-open-dir" type="button" class="btn btn-secondary btn-sm hidden">Открыть папку</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
     </div>
   </div>
 
   <!-- Global Drag Overlay -->
-  <div id="drag-overlay" class="drag-overlay hidden">
+  <div id="drag-overlay" class="drag-overlay hidden" role="dialog" aria-modal="true" aria-label="Перетаскивание файла">
     <div class="drag-overlay-box">
-      <button id="btn-close-drag" class="btn-icon drag-close-btn" title="Закрыть (Esc)">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="btn-close-drag" type="button" class="btn-icon drag-close-btn" title="Закрыть (Esc)" aria-label="Закрыть">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
         </svg>
       </button>
-      <svg class="icon icon-xl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <svg class="icon icon-xl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
         <polyline points="17 8 12 3 7 8" />
         <line x1="12" x2="12" y1="3" y2="15" />
       </svg>
-      <p>Отпусти .blend или аудио/видео файл</p>
-      <span class="drag-overlay-hint">Инструмент переключится автоматически. Нажми Esc для отмены.</span>
+      <p id="drag-overlay-title">Отпусти .blend, изображения, папку с секвенцией или аудио/видео</p>
+      <span id="drag-overlay-hint" class="drag-overlay-hint">Файл откроется в нужном инструменте. Нажми Esc для отмены.</span>
     </div>
   </div>
 
   <!-- Detached Native Settings Window (#settings) -->
   <div id="settings-modal" class="modal-backdrop hidden">
-    <div id="settings-window" class="modal-window">
-      <div id="settings-drag-handle" class="modal-header modal-draggable">
+    <div class="modal-window">
+      <div class="modal-header">
         <h2>Настройки</h2>
-        <button id="btn-close-settings" class="btn-icon" title="Закрыть (Esc)">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="btn-close-settings" type="button" class="btn-icon" title="Закрыть (Esc)" aria-label="Закрыть настройки">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
           </svg>
@@ -543,35 +1960,38 @@
       </div>
 
       <div class="modal-body">
-        <nav class="settings-nav">
+        <nav id="settings-nav" class="settings-nav" role="tablist" aria-label="Разделы настроек">
           <div class="settings-nav-group">Общие</div>
-          <button class="settings-tab active" data-tab="appearance">Оформление и темы</button>
-          <button class="settings-tab" data-tab="fonts">Шрифты</button>
+          <button type="button" role="tab" aria-selected="true" class="settings-tab active" data-tab="appearance">Оформление и темы</button>
+          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="fonts">Шрифты</button>
+          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="system">Система и трей</button>
 
           <div class="settings-nav-group">Blender Рендер</div>
-          <button class="settings-tab" data-tab="blender">Blender и папки</button>
-          <button class="settings-tab" data-tab="telegram">Telegram</button>
+          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="blender">Blender и папки</button>
+          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="telegram">Telegram</button>
 
           <div class="settings-nav-group">Аудио в текст</div>
-          <button class="settings-tab" data-tab="engine">Модель и аудио</button>
-          <button class="settings-tab" data-tab="replacements">Замена слов</button>
-          <button class="settings-tab" data-tab="storage">Сохранение</button>
-          <button class="settings-tab" data-tab="stats">Статистика</button>
+          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="engine">Модель и аудио</button>
+          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="replacements">Замена слов</button>
+          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="storage">Сохранение</button>
+          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="stats">Статистика</button>
         </nav>
 
-        <div class="settings-content">
+        <div id="settings-nav-resizer" class="panel-resizer panel-resizer-x" role="separator" aria-orientation="vertical" aria-label="Изменить ширину меню настроек" aria-valuemin="150" aria-valuemax="320" aria-valuenow="204" tabindex="0" title="Потяни, чтобы изменить ширину (двойной клик - сброс)"></div>
+
+        <div id="settings-content" class="settings-content">
           <!-- Tab: Appearance & Themes -->
           <div class="settings-pane active" data-pane="appearance">
             <div class="setting-block">
               <div class="setting-block-head">
-                <div>
+                <div class="setting-label-col">
                   <h3>Тема оформления</h3>
                   <p class="setting-desc">CSS-темы подгружаются автоматически из папки themes</p>
                 </div>
                 <div class="inline-actions">
-                  <button id="btn-import-theme" class="btn btn-primary btn-sm">Загрузить .css</button>
-                  <button id="btn-reload-themes" class="btn btn-ghost btn-sm">Обновить</button>
-                  <button id="btn-open-themes-dir" class="btn btn-secondary btn-sm">Папка тем</button>
+                  <button id="btn-import-theme" type="button" class="btn btn-primary btn-sm">Загрузить .css</button>
+                  <button id="btn-reload-themes" type="button" class="btn btn-ghost btn-sm">Обновить</button>
+                  <button id="btn-open-themes-dir" type="button" class="btn btn-secondary btn-sm">Папка тем</button>
                 </div>
               </div>
               <div id="themes-grid" class="themes-grid"></div>
@@ -579,11 +1999,11 @@
 
             <div class="setting-block">
               <div class="setting-block-head">
-                <div>
+                <div class="setting-label-col">
                   <h3>Акцентный цвет</h3>
                   <p class="setting-desc">Цвет кнопок, выделений, прогресса и звуковой волны</p>
                 </div>
-                <button id="btn-reset-accent" class="btn btn-ghost btn-sm">Сбросить цвет</button>
+                <button id="btn-reset-accent" type="button" class="btn btn-ghost btn-sm">Сбросить цвет</button>
               </div>
               <div id="accent-swatches" class="accent-swatches"></div>
               <div class="shade-row">
@@ -599,7 +2019,7 @@
             <div class="setting-block">
               <div class="setting-block-head">
                 <h3>Масштаб и типографика</h3>
-                <button id="btn-reset-appearance" class="btn btn-secondary btn-sm">Сбросить</button>
+                <button id="btn-reset-appearance" type="button" class="btn btn-secondary btn-sm">Сбросить</button>
               </div>
 
               <div class="setting-row">
@@ -632,24 +2052,6 @@
                 </div>
               </div>
             </div>
-
-            <div class="setting-block">
-              <h3>Окно и сброс</h3>
-              <div class="setting-row">
-                <div class="setting-label-col">
-                  <label>Размер окна</label>
-                  <span class="setting-desc">1240 x 820</span>
-                </div>
-                <button id="btn-reset-window-size" class="btn btn-secondary btn-sm">Сбросить размер</button>
-              </div>
-              <div class="setting-row">
-                <div class="setting-label-col">
-                  <label>Сбросить все настройки</label>
-                  <span class="setting-desc">Проекты и история расшифровок сохранятся</span>
-                </div>
-                <button id="btn-reset-all-settings" class="btn btn-ghost btn-sm btn-danger-text">Сбросить всё</button>
-              </div>
-            </div>
           </div>
 
           <!-- Tab: Fonts -->
@@ -674,16 +2076,73 @@
 
             <div class="setting-block">
               <div class="setting-block-head">
-                <div>
+                <div class="setting-label-col">
                   <h3>Пользовательские шрифты</h3>
                   <p class="setting-desc">Подгрузи любые файлы .ttf, .otf, .woff2 с компьютера</p>
                 </div>
                 <div class="inline-actions">
-                  <button id="btn-open-fonts-dir" class="btn btn-ghost btn-sm">Папка</button>
-                  <button id="btn-upload-font" class="btn btn-primary btn-sm">Загрузить шрифт</button>
+                  <button id="btn-open-fonts-dir" type="button" class="btn btn-ghost btn-sm">Папка</button>
+                  <button id="btn-upload-font" type="button" class="btn btn-primary btn-sm">Загрузить шрифт</button>
                 </div>
               </div>
               <div id="custom-fonts-list" class="custom-fonts-list"></div>
+            </div>
+          </div>
+
+          <!-- Tab: System & Tray -->
+          <div class="settings-pane" data-pane="system">
+            <div class="setting-block">
+              <h3>Автозагрузка и системный трей</h3>
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <label for="toggle-autostart-windows">Запускать вместе с Windows</label>
+                  <span class="setting-desc">Автоматически запускает MultiTool после входа в систему (нужно для удалённого старта рендера)</span>
+                </div>
+                <label class="switch">
+                  <input id="toggle-autostart-windows" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div id="row-start-minimized" class="setting-row">
+                <div class="setting-label-col">
+                  <label for="toggle-start-minimized">Сворачивать в трей при автозапуске</label>
+                  <span class="setting-desc">При старте Windows окно не появляется на экране, программа работает в трее</span>
+                </div>
+                <label class="switch">
+                  <input id="toggle-start-minimized" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <label for="toggle-close-to-tray">Сворачивать в трей при закрытии окна</label>
+                  <span class="setting-desc">Кнопка закрытия прячет окно в трей, чтобы Telegram-бот и рендер не прерывались (выход через меню в трее)</span>
+                </div>
+                <label class="switch">
+                  <input id="toggle-close-to-tray" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-block">
+              <h3>Окно и сброс</h3>
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <span class="setting-label">Размер окна и панелей</span>
+                  <span class="setting-desc">Вернуть стартовый размер 1240 x 820 и ширину панелей</span>
+                </div>
+                <button id="btn-reset-window-size" type="button" class="btn btn-secondary btn-sm">Сбросить размер</button>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <span class="setting-label">Сбросить все настройки</span>
+                  <span class="setting-desc">Проекты и история расшифровок сохранятся</span>
+                </div>
+                <button id="btn-reset-all-settings" type="button" class="btn btn-ghost btn-sm btn-danger-text">Сбросить всё</button>
+              </div>
             </div>
           </div>
 
@@ -691,11 +2150,11 @@
           <div class="settings-pane" data-pane="blender">
             <div class="setting-block">
               <div class="setting-block-head">
-                <div>
+                <div class="setting-label-col">
                   <h3>Исполняемый файл Blender</h3>
                   <p class="setting-desc">Используется для чтения сцен и фонового рендера</p>
                 </div>
-                <button id="btn-refresh-blenders" class="btn btn-ghost btn-sm">Найти</button>
+                <button id="btn-refresh-blenders" type="button" class="btn btn-ghost btn-sm">Найти</button>
               </div>
 
               <div class="setting-row">
@@ -707,7 +2166,7 @@
 
               <div class="path-picker">
                 <input id="input-blender-path" class="text-input" type="text" placeholder="C:\Program Files\Blender Foundation\...\blender.exe" />
-                <button id="btn-pick-blender" class="btn btn-secondary">Выбрать .exe</button>
+                <button id="btn-pick-blender" type="button" class="btn btn-secondary btn-sm">Выбрать .exe</button>
               </div>
             </div>
 
@@ -716,9 +2175,9 @@
               <p class="setting-desc">Используется по умолчанию при открытии новых проектов (для каждой сцены папку можно сменить отдельно)</p>
               <div class="path-picker">
                 <input id="input-output-base-dir" class="text-input" type="text" readonly />
-                <button id="btn-pick-output-dir" class="btn btn-secondary">Выбрать</button>
-                <button id="btn-reset-output-dir" class="btn btn-ghost">По умолчанию</button>
-                <button id="btn-open-output-dir" class="btn btn-ghost">Открыть</button>
+                <button id="btn-pick-output-dir" type="button" class="btn btn-secondary btn-sm">Выбрать</button>
+                <button id="btn-reset-output-dir" type="button" class="btn btn-ghost btn-sm">По умолчанию</button>
+                <button id="btn-open-output-dir" type="button" class="btn btn-ghost btn-sm">Открыть</button>
               </div>
 
               <div class="setting-row">
@@ -740,6 +2199,8 @@
                   <option value="none">Ничего</option>
                   <option value="sound">Звуковой сигнал Windows</option>
                   <option value="open_folder">Открыть папку с рендером</option>
+                  <option value="sleep">Перевести ПК в сон</option>
+                  <option value="shutdown">Выключить ПК (через 60 сек)</option>
                 </select>
               </div>
             </div>
@@ -759,48 +2220,185 @@
                 </label>
               </div>
 
-              <div class="setting-col">
-                <label for="input-tg-token">Bot Token (из @BotFather)</label>
-                <input id="input-tg-token" class="text-input" type="password" placeholder="123456789:AAH..." autocomplete="off" />
-              </div>
-
-              <div class="setting-col">
-                <label for="input-tg-chat-id">Chat ID</label>
-                <div class="path-picker">
-                  <input id="input-tg-chat-id" class="text-input" type="text" placeholder="Например: 123456789" />
-                  <button id="btn-tg-detect" class="btn btn-secondary">Определить Chat ID</button>
-                  <button id="btn-tg-test" class="btn btn-primary">Отправить тест</button>
+              <div id="tg-main-fields" class="setting-group-body">
+                <div class="setting-col">
+                  <label for="input-tg-token">Bot Token (из @BotFather)</label>
+                  <input id="input-tg-token" class="text-input" type="password" placeholder="123456789:AAH..." autocomplete="off" />
                 </div>
+
+                <div class="setting-col">
+                  <label for="input-tg-chat-id">Chat ID</label>
+                  <div class="path-picker">
+                    <input id="input-tg-chat-id" class="text-input" type="text" placeholder="Например: 123456789" />
+                    <button id="btn-tg-detect" type="button" class="btn btn-secondary btn-sm">Определить ID</button>
+                    <button id="btn-tg-test" type="button" class="btn btn-primary btn-sm">Тест</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-tg-each-scene">Уведомлять после каждой сцены</label>
+                    <span class="setting-desc">Если выключено, придёт только итоговый отчёт</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-tg-each-scene" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-tg-on-error">Уведомлять при ошибке</label>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-tg-on-error" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div id="tg-remote-block" class="setting-block">
+              <div class="setting-block-head">
+                <div class="setting-label-col">
+                  <h3>Удалённое управление (пульт с телефона)</h3>
+                  <p class="setting-desc">Управление рендером, проектами, настройками и питанием ПК через кнопки в боте</p>
+                </div>
+                <span id="tg-bot-status-badge" class="meta-pill meta-pill-off">Выключен</span>
               </div>
 
               <div class="setting-row">
                 <div class="setting-label-col">
-                  <label for="toggle-tg-each-scene">Уведомлять после каждой сцены</label>
-                  <span class="setting-desc">Если выключено, придёт только итоговый отчёт</span>
+                  <label for="toggle-tg-remote">Включить пульт управления</label>
+                  <span class="setting-desc">Бот отвечает строго на указанный выше Chat ID, остальные аккаунты игнорируются</span>
                 </div>
                 <label class="switch">
-                  <input id="toggle-tg-each-scene" type="checkbox" />
+                  <input id="toggle-tg-remote" type="checkbox" />
                   <span class="slider"></span>
                 </label>
               </div>
 
-              <div class="setting-row">
-                <div class="setting-label-col">
-                  <label for="toggle-tg-on-error">Уведомлять при ошибке</label>
+              <div id="tg-remote-children" class="setting-group-body">
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-tg-miniapp">Приложение внутри Telegram (Mini App)</label>
+                    <span id="tg-miniapp-status-desc" class="setting-desc">Добавляет кнопку «Пульт» в меню чата с мобильным интерфейсом (через бесплатный HTTPS-туннель Cloudflare)</span>
+                  </div>
+                  <div class="inline-actions">
+                    <span id="tg-miniapp-status-badge" class="meta-pill meta-pill-off">Выключен</span>
+                    <button id="btn-tg-miniapp-restart" type="button" class="btn btn-ghost btn-sm" title="Перезапустить HTTPS-туннель">Обновить</button>
+                    <label class="switch">
+                      <input id="toggle-tg-miniapp" type="checkbox" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
                 </div>
-                <label class="switch">
-                  <input id="toggle-tg-on-error" type="checkbox" />
-                  <span class="slider"></span>
-                </label>
+
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-tg-startup">Уведомлять при автозапуске ПК</label>
+                    <span class="setting-desc">Присылает пульт только при автозапуске с Windows (заменяет прошлый пульт, без спама при обычном открытии)</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-tg-startup" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-tg-preview-scene">Присылать превью кадра после сцены</label>
+                    <span class="setting-desc">Автоматически отправляет последний отрендеренный кадр по завершении каждой сцены</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-tg-preview-scene" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="setting-col">
+                  <label for="input-tg-projects-dir">Стартовая папка .blend для обзора с телефона (необязательно)</label>
+                  <div class="path-picker">
+                    <input id="input-tg-projects-dir" class="text-input" type="text" readonly placeholder="По умолчанию: список дисков (C:\, D:\, ...)" />
+                    <button id="btn-pick-tg-projects-dir" type="button" class="btn btn-secondary btn-sm">Выбрать</button>
+                    <button id="btn-clear-tg-projects-dir" type="button" class="btn btn-ghost btn-sm">Сбросить</button>
+                  </div>
+                </div>
+
+                <div class="setting-col">
+                  <label for="input-cf-tunnel-token">Cloudflare Named Tunnel (опционально, защита от лимита 429)</label>
+                  <span class="setting-desc">Если указаны оба поля, вместо временного trycloudflare.com используется твой постоянный туннель Cloudflare Zero Trust</span>
+                  <input id="input-cf-tunnel-token" class="text-input" type="password" placeholder="Tunnel Token (eyJhIjoi...)" autocomplete="off" />
+                  <input id="input-cf-tunnel-url" class="text-input" type="text" placeholder="https://multitool.example.com" autocomplete="off" />
+                </div>
+
+                <div class="setting-row setting-row-spaced">
+                  <div class="setting-label-col">
+                    <label for="toggle-tg-whisper-enabled">Карманный Whisper (Telegram)</label>
+                    <span class="setting-desc">Принимать голосовые, кружки, аудио и видео в чате бота и расшифровывать локально на ПК</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-tg-whisper-enabled" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div id="tg-whisper-children" class="setting-group-body">
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="toggle-tg-whisper-diarize">Разделять по спикерам в Telegram</label>
+                      <span class="setting-desc">Можно также включить разово подписью speakers к сообщению</span>
+                    </div>
+                    <label class="switch">
+                      <input id="toggle-tg-whisper-diarize" type="checkbox" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="toggle-tg-whisper-save-history">Сохранять в историю «Аудио в текст»</label>
+                      <span class="setting-desc">Расшифровки из Telegram появятся в списке истории MultiTool</span>
+                    </div>
+                    <label class="switch">
+                      <input id="toggle-tg-whisper-save-history" type="checkbox" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="select-tg-whisper-reply-mode">Формат ответа бота</label>
+                    </div>
+                    <select id="select-tg-whisper-reply-mode" class="select-input">
+                      <option value="text">Текст в чате</option>
+                      <option value="text_and_txt">Текст + файл .txt</option>
+                      <option value="srt">Субтитры .srt</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="select-tg-whisper-during-render">Во время активного рендера Blender</label>
+                      <span class="setting-desc">Защита от нехватки видеопамяти (VRAM) при параллельном рендере</span>
+                    </div>
+                    <select id="select-tg-whisper-during-render" class="select-input">
+                      <option value="cpu">Автоматически на CPU</option>
+                      <option value="ask">Спросить кнопкой в чате</option>
+                      <option value="defer">Отложить до конца рендера</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </div>
 
             <div class="setting-block">
-              <h3>Как подключить за 1 минуту</h3>
+              <h3>Как подключить и управлять</h3>
               <ol class="tg-steps">
                 <li>Открой <code>@BotFather</code> в Telegram, отправь <code>/newbot</code> и скопируй выданный токен.</li>
                 <li>Вставь токен в поле выше, перейди в созданного бота и нажми <code>Start</code> (или отправь любое сообщение).</li>
-                <li>Нажми <strong>«Определить Chat ID»</strong>, затем <strong>«Отправить тест»</strong>.</li>
+                <li>Нажми <strong>«Определить ID»</strong>, затем <strong>«Тест»</strong>.</li>
+                <li>В боте доступны команды <code>/panel</code>, <code>/status</code>, <code>/preview</code>, <code>/projects</code>, <code>/scenes</code>, <code>/settings</code> и <code>/power</code>.</li>
               </ol>
             </div>
           </div>
@@ -882,10 +2480,13 @@
                   <span class="slider"></span>
                 </label>
               </div>
+            </div>
 
+            <div class="setting-block">
+              <h3>Разделение по голосам (спикеры)</h3>
               <div class="setting-row">
                 <div class="setting-label-col">
-                  <label for="toggle-diarization">Разделение по голосам (спикеры)</label>
+                  <label for="toggle-diarization">Определять собеседников</label>
                   <span class="setting-desc">Помечает разных людей в диалоге (Человек 1, Человек 2...)</span>
                 </div>
                 <label class="switch">
@@ -894,7 +2495,7 @@
                 </label>
               </div>
 
-              <div class="setting-row">
+              <div id="row-diar-speakers" class="setting-row">
                 <div class="setting-label-col">
                   <label for="select-diarization-speakers">Количество собеседников</label>
                   <span class="setting-desc">«Авто» определяет число голосов автоматически</span>
@@ -931,7 +2532,7 @@
             <div class="setting-block">
               <div class="setting-block-head">
                 <h3>Микрофон</h3>
-                <button id="btn-refresh-mics" class="btn btn-ghost btn-sm">Обновить список</button>
+                <button id="btn-refresh-mics" type="button" class="btn btn-ghost btn-sm">Обновить список</button>
               </div>
               <div class="setting-row">
                 <div class="setting-label-col">
@@ -947,29 +2548,104 @@
               <div class="setting-row">
                 <div class="setting-label-col">
                   <label for="toggle-hotkey">Включить глобальный хоткей</label>
-                  <span class="setting-desc">Позволяет запускать/останавливать запись поверх других окон</span>
+                  <span class="setting-desc">Позволяет запускать и останавливать запись поверх других окон</span>
                 </div>
                 <label class="switch">
                   <input id="toggle-hotkey" type="checkbox" />
                   <span class="slider"></span>
                 </label>
               </div>
-              <div class="setting-row">
-                <div class="setting-label-col">
-                  <label for="input-hotkey">Комбинация клавиш</label>
-                  <span class="setting-desc">Например: ctrl+alt+r</span>
+              <div id="hotkey-children" class="setting-group-body">
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="input-hotkey">Комбинация клавиш</label>
+                    <span class="setting-desc">Например: ctrl+alt+r</span>
+                  </div>
+                  <input id="input-hotkey" class="text-input input-compact" type="text" value="ctrl+alt+r" />
                 </div>
-                <input id="input-hotkey" class="text-input input-compact" type="text" value="ctrl+alt+r" />
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-hotkey-copy">Копировать результат в буфер</label>
+                    <span class="setting-desc">Сразу после остановки записи по хоткею</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-hotkey-copy" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
               </div>
+            </div>
+
+            <div class="setting-block">
+              <h3>Диктовка в курсор (Push-to-Type)</h3>
               <div class="setting-row">
                 <div class="setting-label-col">
-                  <label for="toggle-hotkey-copy">Копировать результат в буфер</label>
-                  <span class="setting-desc">Сразу после остановки записи по хоткею</span>
+                  <label for="toggle-dictation-enabled">Включить диктовку в курсор</label>
+                  <span class="setting-desc">Надиктовка текста в любое активное окно Windows без переключения в MultiTool (Esc отменяет запись)</span>
                 </div>
                 <label class="switch">
-                  <input id="toggle-hotkey-copy" type="checkbox" />
+                  <input id="toggle-dictation-enabled" type="checkbox" />
                   <span class="slider"></span>
                 </label>
+              </div>
+              <div id="dictation-children" class="setting-group-body">
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="input-dictation-hotkey">Комбинация клавиш диктовки</label>
+                    <span class="setting-desc">Например: ctrl+alt+space (должна отличаться от хоткея записи выше)</span>
+                  </div>
+                  <input id="input-dictation-hotkey" class="text-input input-compact" type="text" value="ctrl+alt+space" />
+                </div>
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="select-dictation-hud">Плавающий индикатор (HUD)</label>
+                    <span class="setting-desc">Показывает уровень микрофона и статус поверх всех окон без перехвата фокуса</span>
+                  </div>
+                  <select id="select-dictation-hud" class="select-input">
+                    <option value="bottom">Снизу по центру</option>
+                    <option value="top">Сверху по центру</option>
+                    <option value="hidden">Скрыть индикатор</option>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-dictation-sound">Звуковой сигнал старта и финиша</label>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-dictation-sound" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-dictation-restore-clip">Восстанавливать буфер обмена после вставки</label>
+                    <span class="setting-desc">Возвращает прежний текст в буфер через 250 мс после авто-вставки</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-dictation-restore-clip" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-dictation-trailing-space">Добавлять пробел в конце</label>
+                    <span class="setting-desc">Удобно, когда надиктовываешь несколько предложений подряд</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-dictation-trailing-space" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-label-col">
+                    <label for="toggle-dictation-save-history">Сохранять диктовки в историю</label>
+                    <span class="setting-desc">По умолчанию выключено, чтобы короткие фразы не засоряли список длинных записей</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-dictation-save-history" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -991,14 +2667,14 @@
               <div class="replacement-form">
                 <input id="input-repl-find" class="text-input" type="text" placeholder="Исходное слово" />
                 <input id="input-repl-to" class="text-input" type="text" placeholder="Замена" />
-                <button id="btn-add-replacement" class="btn btn-primary btn-sm">Добавить</button>
+                <button id="btn-add-replacement" type="button" class="btn btn-primary btn-sm">Добавить</button>
               </div>
 
               <div id="replacements-list" class="custom-fonts-list"></div>
 
-              <div class="setting-row" style="margin-top: 6px;">
+              <div class="setting-row setting-row-spaced">
                 <span class="setting-desc">Применить правила к текущему тексту</span>
-                <button id="btn-apply-replacements-now" class="btn btn-secondary btn-sm">Применить</button>
+                <button id="btn-apply-replacements-now" type="button" class="btn btn-secondary btn-sm">Применить</button>
               </div>
             </div>
           </div>
@@ -1009,9 +2685,9 @@
               <h3>Папка для расшифровок</h3>
               <div class="path-picker">
                 <input id="input-save-dir" class="text-input" type="text" readonly />
-                <button id="btn-pick-save-dir" class="btn btn-secondary">Выбрать</button>
-                <button id="btn-reset-save-dir" class="btn btn-ghost" title="Использовать папку transcripts внутри проекта">По умолчанию</button>
-                <button id="btn-open-save-dir" class="btn btn-ghost">Открыть</button>
+                <button id="btn-pick-save-dir" type="button" class="btn btn-secondary btn-sm">Выбрать</button>
+                <button id="btn-reset-save-dir" type="button" class="btn btn-ghost btn-sm" title="Использовать папку transcripts внутри проекта">По умолчанию</button>
+                <button id="btn-open-save-dir" type="button" class="btn btn-ghost btn-sm">Открыть</button>
               </div>
             </div>
 
@@ -1039,7 +2715,7 @@
                 </label>
               </div>
 
-              <div class="setting-row">
+              <div id="row-auto-format" class="setting-row">
                 <div class="setting-label-col">
                   <label for="select-auto-format">Формат файла</label>
                   <span class="setting-desc">TXT (чистый текст), Markdown или SRT с таймкодами</span>
@@ -1049,6 +2725,17 @@
                   <option value="md">Markdown (.md)</option>
                   <option value="srt">Субтитры (.srt)</option>
                 </select>
+              </div>
+            </div>
+
+            <div class="setting-block">
+              <h3>Временные аудиофайлы</h3>
+              <div class="setting-row">
+                <div class="setting-label-col">
+                  <span class="setting-label">Очистить временные записи микрофона</span>
+                  <span class="setting-desc">Удаляет оставшиеся WAV-файлы из data/recordings после аварийных закрытий</span>
+                </div>
+                <button id="btn-clear-temp-recordings" type="button" class="btn btn-secondary btn-sm">Очистить</button>
               </div>
             </div>
           </div>
@@ -1066,10 +2753,13 @@
   </div>
 
   <!-- Toast Notification -->
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>
   <script src="render.js"></script>
   <script src="transcriber.js"></script>
+  <script src="viewer.js"></script>
+  <script src="converter.js"></script>
+  <script src="upscaler.js"></script>
 </body>
 </html>

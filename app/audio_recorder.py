@@ -111,18 +111,43 @@ class AudioRecorder:
         # Gentle perceptual scaling for waveform visualization
         scaled = min(1.0, (rms * 7.5) ** 0.72)
         with self._lock:
+            if self._paused or not self._recording:
+                return
             self._chunks.append(mono)
             self._current_rms = scaled
             self._levels.append(scaled)
 
-    def start(self, device: int | None = None) -> None:
+    @classmethod
+    def resolve_device(cls, device: int | None, device_name: str = "") -> int | None:
+        """Resolve saved device index, falling back to matching by name if USB device indices shifted."""
+        if device is None and not device_name:
+            return None
         if device is not None:
             try:
-                dev_check = sd.query_devices(device)
-                if dev_check.get("max_input_channels", 0) <= 0:
-                    raise RuntimeError("Выбранное устройство не поддерживает запись")
+                info = sd.query_devices(device)
+                if info.get("max_input_channels", 0) > 0:
+                    if not device_name or str(info.get("name", "")).strip().lower() == device_name.strip().lower():
+                        return device
+            except Exception:
+                pass
+        if device_name:
+            target = device_name.strip().lower()
+            for d in cls.list_input_devices():
+                if d["name"].lower() == target:
+                    return int(d["id"])
+            # Saved microphone is disconnected; fall back to system default instead of stale index
+            return None
+        return device
+
+    def start(self, device: int | None = None, device_name: str = "") -> None:
+        resolved_device = self.resolve_device(device, device_name)
+        if resolved_device is not None:
+            try:
+                dev_check = sd.query_devices(resolved_device)
             except Exception:
                 raise RuntimeError("Выбранный микрофон недоступен. Выбери другой в настройках.")
+            if dev_check.get("max_input_channels", 0) <= 0:
+                raise RuntimeError("Выбранное устройство не поддерживает запись. Выбери другой микрофон.")
 
         with self._lock:
             if self._recording:
@@ -143,19 +168,28 @@ class AudioRecorder:
                     samplerate=SAMPLE_RATE,
                     channels=CHANNELS,
                     dtype="float32",
-                    device=device,
+                    device=resolved_device,
                     blocksize=800,  # ~50ms chunks -> smooth 20 FPS waveform
                     callback=self._callback,
                 )
+                with self._lock:
+                    if not self._recording:
+                        stream.close()
+                        return
+                    self._stream_rate = SAMPLE_RATE
+                    self._stream = stream
                 stream.start()
             except sd.PortAudioError:
+                with self._lock:
+                    if self._stream is stream:
+                        self._stream = None
                 if stream is not None:
                     try:
                         stream.close()
                     except Exception:
                         pass
                     stream = None
-                target_dev = device
+                target_dev = resolved_device
                 if target_dev is None:
                     target_dev = sd.default.device[0]
                 dev_info = sd.query_devices(target_dev, "input")
@@ -168,16 +202,24 @@ class AudioRecorder:
                             samplerate=native_rate,
                             channels=ch,
                             dtype="float32",
-                            device=device,
+                            device=resolved_device,
                             blocksize=max(256, int(native_rate * 0.05)),
                             callback=self._callback,
                         )
+                        with self._lock:
+                            if not self._recording:
+                                stream.close()
+                                return
+                            self._stream_rate = native_rate
+                            self._stream = stream
                         stream.start()
-                        self._stream_rate = native_rate
                         last_exc = None
                         break
                     except sd.PortAudioError as exc:
                         last_exc = exc
+                        with self._lock:
+                            if self._stream is stream:
+                                self._stream = None
                         if stream is not None:
                             try:
                                 stream.close()
@@ -186,7 +228,6 @@ class AudioRecorder:
                             stream = None
                 if last_exc is not None:
                     raise last_exc
-            self._stream = stream
         except Exception:
             if stream is not None:
                 try:
@@ -253,7 +294,7 @@ class AudioRecorder:
                 pass
 
         if not chunks:
-            raise RuntimeError("Аудио не записано — проверь выбранный микрофон")
+            raise RuntimeError("Аудио не записано. Проверь выбранный микрофон.")
 
         audio = self._to_16k(np.concatenate(chunks, axis=0), stream_rate)
         pcm16 = (audio * 32767.0).astype(np.int16)
@@ -274,6 +315,38 @@ class AudioRecorder:
         actual_duration = float(len(audio)) / SAMPLE_RATE
         return wav_path, max(actual_duration, duration)
 
+    def stop_and_get_array(self) -> tuple[np.ndarray, float]:
+        """Stop active recording and return 16kHz mono float32 array in memory without disk I/O."""
+        stream = None
+        with self._lock:
+            if not self._recording:
+                raise RuntimeError("Запись не запущена")
+            duration = self._elapsed_before_pause
+            if not self._paused:
+                duration += time.monotonic() - self._started_at
+            self._recording = False
+            self._paused = False
+            chunks = list(self._chunks)
+            stream_rate = self._stream_rate
+            self._chunks = []
+            self._current_rms = 0.0
+            stream = self._stream
+            self._stream = None
+
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), 0.0
+
+        audio = self._to_16k(np.concatenate(chunks, axis=0), stream_rate)
+        actual_duration = float(len(audio)) / SAMPLE_RATE
+        return audio, max(actual_duration, duration)
+
     def get_current_audio(self) -> tuple[np.ndarray, float]:
         """Thread-safe snapshot of recorded audio so far for realtime transcription."""
         with self._lock:
@@ -283,6 +356,38 @@ class AudioRecorder:
             stream_rate = self._stream_rate
         audio = self._to_16k(np.concatenate(chunks, axis=0), stream_rate)
         return audio, float(len(audio)) / SAMPLE_RATE
+
+    def get_recent_audio(self, max_seconds: float = 34.0) -> tuple[np.ndarray, float, float]:
+        """Thread-safe sliding-window snapshot of the tail of the active recording.
+
+        Returns (audio_16k, total_duration_sec, window_start_sec).
+        """
+        with self._lock:
+            if not self._chunks:
+                return np.zeros(0, dtype=np.float32), 0.0, 0.0
+            stream_rate = max(1, int(self._stream_rate))
+            total_samples = sum(c.size for c in self._chunks)
+            total_dur = float(total_samples) / stream_rate
+            max_samples = max(stream_rate, int(round(max(2.0, float(max_seconds)) * stream_rate)))
+            if total_samples <= max_samples:
+                tail_chunks = list(self._chunks)
+                win_start = 0.0
+            else:
+                # Collect only the trailing chunks needed to cover max_samples
+                collected: list[np.ndarray] = []
+                need = max_samples
+                for chunk in reversed(self._chunks):
+                    if chunk.size >= need:
+                        collected.append(chunk[-need:])
+                        need = 0
+                        break
+                    collected.append(chunk)
+                    need -= chunk.size
+                collected.reverse()
+                tail_chunks = collected
+                win_start = max(0.0, total_dur - (max_samples / stream_rate))
+        audio = self._to_16k(np.concatenate(tail_chunks, axis=0), stream_rate)
+        return audio, total_dur, win_start
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:

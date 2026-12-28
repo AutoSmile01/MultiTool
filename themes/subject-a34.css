@@ -9,24 +9,27 @@
   --bg-surface-hover: #18132c;
   --bg-elevated: #120e22;
   --bg-input: #080610;
+  --overlay-bg: rgba(7, 6, 12, 0.82);
 
   --border-subtle: rgba(167, 139, 250, 0.3);
   --border-strong: rgba(196, 181, 253, 0.65);
 
   --text-primary: #ece7ff;
-  --text-secondary: #bdaeff;
-  --text-muted: #7d6ec2;
+  --text-secondary: #c4b7ff;
+  --text-muted: #988ad9;
 
   --accent: #a78bfa;
   --accent-hover: #c4b5fd;
   --accent-soft: rgba(167, 139, 250, 0.18);
   --accent-glow: rgba(167, 139, 250, 0.55);
+  --on-accent: #090712;
 
   --danger: #f472b6;
   --danger-soft: rgba(244, 114, 182, 0.18);
-  --success: #c4b5fd;
-  --success-soft: rgba(196, 181, 253, 0.16);
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.16);
   --warning: #facc15;
+  --warning-soft: rgba(250, 204, 21, 0.16);
 
   --radius-sm: 2px;
   --radius-md: 2px;
@@ -38,16 +41,43 @@
   --wave-idle: rgba(167, 139, 250, 0.28);
 }
 
-.app-shell {
-  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  background: radial-gradient(circle at 50% 48%, #15102b 0%, #07060c 72%, #030206 100%);
+.app-shell,
+.modal-window {
+  font-family: var(--font-ui);
 }
 
-/* Real CRT Scanlines + Vignette over entire viewport */
+.app-shell {
+  background: radial-gradient(circle at 50% 48%, #181230 0%, #07060c 72%, #030206 100%);
+}
+
+.main-area {
+  background: transparent;
+}
+
+.workspace-bar {
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.tool-tab {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.tool-tab.active {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+/* Real CRT Scanlines + Vignette over entire viewport (compensated for --ui-zoom) */
 body::after {
   content: "";
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  width: calc(100vw / var(--ui-zoom));
+  height: calc(100vh / var(--ui-zoom));
   pointer-events: none;
   z-index: 95;
   background:
@@ -61,22 +91,24 @@ body::after {
     radial-gradient(ellipse at center, transparent 58%, rgba(3, 2, 10, 0.68) 100%);
 }
 
-/* Subtle rolling CRT refresh beam */
+/* Subtle rolling CRT refresh beam (GPU transform-composited) */
 body::before {
   content: "";
   position: fixed;
+  top: 0;
   left: 0;
-  right: 0;
+  width: calc(100vw / var(--ui-zoom));
   height: 110px;
   pointer-events: none;
   z-index: 94;
   background: linear-gradient(180deg, transparent 0%, rgba(167, 139, 250, 0.07) 50%, transparent 100%);
+  will-change: transform;
   animation: crt-beam 7s linear infinite;
 }
 
 @keyframes crt-beam {
-  0% { top: -120px; }
-  100% { top: 105%; }
+  0% { transform: translateY(-120px); }
+  100% { transform: translateY(calc(100vh / var(--ui-zoom) + 20px)); }
 }
 
 .transcript-surface {
@@ -86,9 +118,10 @@ body::before {
     0 0 22px rgba(167, 139, 250, 0.16);
 }
 
-.transcript-editor {
-  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  text-shadow: 0 0 6px rgba(196, 181, 253, 0.45), -1px 0 0 rgba(56, 189, 248, 0.25), 1px 0 0 rgba(244, 114, 182, 0.25);
+.transcript-editor,
+.render-log-output {
+  font-family: var(--font-transcript);
+  text-shadow: 0 0 6px rgba(196, 181, 253, 0.42), -1px 0 0 rgba(56, 189, 248, 0.22), 1px 0 0 rgba(244, 114, 182, 0.22);
 }
 
 .floating-dock {
@@ -98,15 +131,16 @@ body::before {
 }
 
 .btn-primary {
-  background: #a78bfa;
-  color: #090712 !important;
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  box-shadow: 0 0 14px rgba(167, 139, 250, 0.48);
+  box-shadow: 0 0 14px var(--accent-glow);
 }
 
 .transcript-title-input,
+.project-title-text,
 .sidebar-section-label {
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -114,7 +148,7 @@ body::before {
 }
 
 .history-item.active {
-  border: 1px solid #c4b5fd;
-  background: rgba(167, 139, 250, 0.16);
+  border: 1px solid var(--border-strong);
+  background: var(--accent-soft);
   box-shadow: inset 0 0 12px rgba(167, 139, 250, 0.22);
 }

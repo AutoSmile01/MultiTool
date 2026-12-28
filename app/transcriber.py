@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Any, Callable
@@ -77,19 +79,48 @@ def preprocess_audio_for_asr(audio_16k: np.ndarray, sample_rate: int = 16000) ->
     # 1. Remove DC offset
     sig -= float(sig.mean())
 
-    # 2. Zero-phase FFT high-pass filter (smooth taper 55..80 Hz) to cut hum & desk rumble
+    # 2. Constant-memory overlap-add zero-phase high-pass filter (55..80 Hz taper)
+    # Avoids multi-GB full-signal FFT spikes on long recordings
     n = sig.size
     if n >= 512:
-        spec = np.fft.rfft(sig)
-        freqs = np.fft.rfftfreq(n, d=1.0 / sample_rate)
+        win_len = 65536 if n >= 65536 else (1 << (n - 1).bit_length())
+        win_len = max(512, min(65536, win_len))
+        freqs = np.fft.rfftfreq(win_len, d=1.0 / sample_rate)
         gain = np.ones(freqs.size, dtype=np.float32)
         gain[freqs <= 55.0] = 0.0
         trans = (freqs > 55.0) & (freqs < 80.0)
         if np.any(trans):
             t = (freqs[trans] - 55.0) / 25.0
-            gain[trans] = 0.5 - 0.5 * np.cos(np.pi * t)
-        spec *= gain
-        sig = np.fft.irfft(spec, n=n).astype(np.float32, copy=False)
+            gain[trans] = (0.5 - 0.5 * np.cos(np.pi * t)).astype(np.float32)
+
+        if n <= win_len:
+            padded = np.zeros(win_len, dtype=np.float32)
+            padded[:n] = sig
+            spec = np.fft.rfft(padded)
+            spec *= gain
+            sig = np.fft.irfft(spec, n=win_len)[:n].astype(np.float32, copy=False)
+        else:
+            hop = win_len // 2
+            window = np.hanning(win_len).astype(np.float32)
+            # Reflect-pad by one hop on both sides so Hann overlap-add sum stays 1.0 at edges
+            padded_sig = np.pad(sig, (hop, hop), mode="reflect")
+            pn = padded_sig.size
+            out = np.zeros(pn, dtype=np.float32)
+            norm = np.zeros(pn, dtype=np.float32)
+            pos = 0
+            while pos < pn:
+                end = min(pos + win_len, pn)
+                chunk = np.zeros(win_len, dtype=np.float32)
+                chunk[: end - pos] = padded_sig[pos:end]
+                chunk *= window
+                spec = np.fft.rfft(chunk)
+                spec *= gain
+                filt = np.fft.irfft(spec, n=win_len).astype(np.float32, copy=False)
+                out[pos:end] += filt[: end - pos]
+                norm[pos:end] += window[: end - pos]
+                pos += hop
+            np.divide(out, np.maximum(norm, 1e-4), out=out)
+            sig = out[hop : hop + n].copy()
 
     # 3. Adaptive speech loudness normalization (boost quiet microphones without amplifying silence)
     win = 320  # 20 ms
@@ -114,38 +145,43 @@ def preprocess_audio_for_asr(audio_16k: np.ndarray, sample_rate: int = 16000) ->
 
 
 def register_cuda_dlls() -> None:
-    """Expose pip-installed nvidia-cublas-cu12 and nvidia-cudnn-cu12 DLLs on Windows."""
+    """Expose pip-installed NVIDIA CUDA 12 / cuDNN DLLs on Windows (for CTranslate2 and ONNX Runtime)."""
     if os.name != "nt":
         return
 
     candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def _collect_nvidia_bins(site_root: Path) -> None:
+        nv_root = site_root / "nvidia"
+        if not nv_root.is_dir():
+            return
+        try:
+            for sub in nv_root.iterdir():
+                bin_dir = sub / "bin"
+                if bin_dir.is_dir():
+                    key = str(bin_dir.resolve()).lower()
+                    if key not in seen:
+                        seen.add(key)
+                        candidates.append(bin_dir)
+        except OSError:
+            pass
+
     for base in sys.path:
         if not base:
             continue
-        p = Path(base)
-        for sub in ("nvidia/cublas/bin", "nvidia/cudnn/bin", "nvidia/cuda_nvrtc/bin"):
-            d = p / sub
-            if d.is_dir():
-                candidates.append(d)
+        _collect_nvidia_bins(Path(base))
 
     # Also check .venv directly relative to sys.prefix and executable
     for root_dir in (Path(sys.prefix), Path(sys.executable).resolve().parent.parent):
-        venv_site = root_dir / "Lib" / "site-packages"
-        for sub in ("nvidia/cublas/bin", "nvidia/cudnn/bin", "nvidia/cuda_nvrtc/bin"):
-            d = venv_site / sub
-            if d.is_dir() and d not in candidates:
-                candidates.append(d)
+        _collect_nvidia_bins(root_dir / "Lib" / "site-packages")
 
-    path_entries = os.environ.get("PATH", "").split(os.pathsep)
+    # Register DLL directories for this process only (do not pollute PATH for child blender.exe)
     for d in candidates:
-        d_str = str(d)
         try:
-            os.add_dll_directory(d_str)
+            os.add_dll_directory(str(d))
         except Exception:
             pass
-        if d_str not in path_entries:
-            path_entries.insert(0, d_str)
-    os.environ["PATH"] = os.pathsep.join(path_entries)
 
 
 AVAILABLE_MODELS = [
@@ -178,13 +214,82 @@ AVAILABLE_MODELS = [
 
 
 class WhisperEngine:
+    _CUDA_COOLDOWN_SEC = 120.0
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._model: Any = None
         self._loaded_key: tuple[str, str, str] | None = None
+        self._requested_key: tuple[str, str, str] | None = None
+        self._cuda_failed = False
+        self._cuda_failed_at = 0.0
+        self._cuda_failed_model = ""
         self._cancel_event = threading.Event()
         self._diarizer = SpeakerDiarizer()
+
+    @staticmethod
+    def _release_model_instance(model: Any) -> None:
+        if model is None:
+            return
+        try:
+            inner = getattr(model, "model", None)
+            if inner is not None and hasattr(inner, "unload_model"):
+                inner.unload_model()
+        except Exception:
+            pass
+
+    def unload(self) -> bool:
+        """Unload Whisper model from VRAM/RAM (blocks until any active inference finishes)."""
+        with self._infer_lock:
+            with self._lock:
+                model = self._model
+                self._model = None
+                self._loaded_key = None
+                self._requested_key = None
+        if model is not None:
+            self._release_model_instance(model)
+            del model
+            gc.collect()
+            return True
+        return False
+
+    def unload_if_idle(self) -> bool:
+        """Unload Whisper model only if no inference is currently running."""
+        if not self._infer_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._lock:
+                model = self._model
+                self._model = None
+                self._loaded_key = None
+                self._requested_key = None
+        finally:
+            self._infer_lock.release()
+        if model is not None:
+            self._release_model_instance(model)
+            del model
+            gc.collect()
+            return True
+        return False
+
+    def _is_cuda_in_cooldown(self, model_name: str) -> bool:
+        if not self._cuda_failed:
+            return False
+        if (
+            model_name != self._cuda_failed_model
+            or (time.monotonic() - self._cuda_failed_at) >= self._CUDA_COOLDOWN_SEC
+        ):
+            self._cuda_failed = False
+            self._cuda_failed_at = 0.0
+            self._cuda_failed_model = ""
+            return False
+        return True
+
+    def _mark_cuda_failed(self, model_name: str) -> None:
+        self._cuda_failed = True
+        self._cuda_failed_at = time.monotonic()
+        self._cuda_failed_model = model_name
 
     @staticmethod
     def detect_hardware() -> dict[str, Any]:
@@ -202,12 +307,16 @@ class WhisperEngine:
         }
 
     def _resolve_device_and_compute(
-        self, device: str, compute_type: str
+        self, device: str, compute_type: str, model_name: str = ""
     ) -> tuple[str, str]:
         hw = self.detect_hardware()
         resolved_device = device
         if resolved_device == "auto":
-            resolved_device = "cuda" if hw["cuda_available"] else "cpu"
+            resolved_device = (
+                "cuda"
+                if (hw["cuda_available"] and not self._is_cuda_in_cooldown(model_name))
+                else "cpu"
+            )
         elif resolved_device == "cuda" and not hw["cuda_available"]:
             resolved_device = "cpu"
 
@@ -226,13 +335,25 @@ class WhisperEngine:
         compute_type: str,
         on_status: Callable[[str], None] | None = None,
     ) -> tuple[Any, str, str]:
+        req_key = (model_name, device, compute_type)
         resolved_device, resolved_compute = self._resolve_device_and_compute(
-            device, compute_type
+            device, compute_type, model_name
         )
         key = (model_name, resolved_device, resolved_compute)
         with self._lock:
-            if self._model is not None and self._loaded_key == key:
-                return self._model, resolved_device, resolved_compute
+            if self._model is not None and (self._loaded_key == key or self._requested_key == req_key):
+                assert self._loaded_key is not None
+                return self._model, self._loaded_key[1], self._loaded_key[2]
+
+            # Release old model before allocating new one to avoid doubling VRAM/RAM usage
+            if self._model is not None:
+                old_model = self._model
+                self._model = None
+                self._loaded_key = None
+                self._requested_key = None
+                self._release_model_instance(old_model)
+                del old_model
+                gc.collect()
 
             if on_status:
                 on_status(
@@ -248,8 +369,8 @@ class WhisperEngine:
                     compute_type=resolved_compute,
                 )
             except Exception as exc:
-                # Fallback to CPU if CUDA runtime fails unexpectedly
                 if resolved_device == "cuda":
+                    self._mark_cuda_failed(model_name)
                     if on_status:
                         on_status(f"CUDA недоступна ({exc}), переключаюсь на CPU...")
                     resolved_device = "cpu"
@@ -265,14 +386,18 @@ class WhisperEngine:
 
             self._model = model
             self._loaded_key = key
+            self._requested_key = req_key
             return self._model, resolved_device, resolved_compute
+
+    def reset_cancel(self) -> None:
+        self._cancel_event.clear()
 
     def cancel(self) -> None:
         self._cancel_event.set()
 
     def transcribe(
         self,
-        audio_path: str | Path,
+        audio_path: str | Path | np.ndarray,
         *,
         model_name: str = "large-v3-turbo",
         language: str = "auto",
@@ -285,29 +410,27 @@ class WhisperEngine:
         diarization_sensitivity: int = 50,
         initial_prompt: str = "",
         hotwords: str = "",
+        clear_cancel: bool = True,
         on_status: Callable[[str], None] | None = None,
         on_progress: Callable[[float, str], None] | None = None,
     ) -> dict[str, Any]:
-        self._cancel_event.clear()
-        model, used_device, used_compute = self._ensure_model(
-            model_name, device, compute_type, on_status=on_status
-        )
+        if clear_cancel:
+            self._cancel_event.clear()
         if self._cancel_event.is_set():
             raise RuntimeError("Расшифровка отменена")
 
-        if on_status:
-            on_status("Декодирование аудио...")
-
-        raw_audio = decode_audio_16k(audio_path)
+        if isinstance(audio_path, np.ndarray):
+            raw_audio = audio_path.astype(np.float32, copy=False).reshape(-1)
+        else:
+            if on_status:
+                on_status("Декодирование аудио...")
+            raw_audio = decode_audio_16k(audio_path)
         if self._cancel_event.is_set():
             raise RuntimeError("Расшифровка отменена")
         if raw_audio.size == 0:
             raise RuntimeError("Аудиодорожка пуста")
 
         audio_array = preprocess_audio_for_asr(raw_audio)
-
-        if on_status:
-            on_status("Расшифровка аудио...")
 
         lang_arg = None if not language or language == "auto" else language
         prompt_arg = initial_prompt.strip() or None
@@ -381,12 +504,21 @@ class WhisperEngine:
             return segs, parts, total_dur, det_lang, l_prob
 
         with self._infer_lock:
+            model, used_device, used_compute = self._ensure_model(
+                model_name, device, compute_type, on_status=on_status
+            )
+            if self._cancel_event.is_set():
+                raise RuntimeError("Расшифровка отменена")
+            if on_status:
+                on_status("Расшифровка аудио...")
             try:
                 segments, text_parts, total_duration, detected_lang, lang_prob = _run_inference(model)
             except Exception as exc:
                 if self._cancel_event.is_set():
                     raise
                 if used_device == "cuda":
+                    self._mark_cuda_failed(model_name)
+                    model = None
                     if on_status:
                         on_status(f"Ошибка CUDA ({exc}), переключаюсь на CPU...")
                     model, used_device, used_compute = self._ensure_model(
@@ -407,6 +539,7 @@ class WhisperEngine:
                 num_speakers=int(diarization_speakers or 0),
                 sensitivity=int(diarization_sensitivity),
                 on_status=on_status,
+                cancel_event=self._cancel_event,
             )
             full_text = format_transcript_with_speakers(segments, speakers)
         else:
@@ -445,7 +578,7 @@ class WhisperEngine:
         if not self._infer_lock.acquire(blocking=False):
             return ""
         try:
-            model, _, _ = self._ensure_model(
+            model, used_device, _ = self._ensure_model(
                 model_name, device, compute_type, on_status=on_status
             )
             if stop_event is not None and stop_event.is_set():
@@ -469,14 +602,26 @@ class WhisperEngine:
                 live_kwargs["initial_prompt"] = initial_prompt.strip()
             if hotwords.strip():
                 live_kwargs["hotwords"] = hotwords.strip()
-            segments_iter, _ = model.transcribe(cleaned, **live_kwargs)
-            parts = []
-            for seg in segments_iter:
-                if stop_event is not None and stop_event.is_set():
-                    return ""
-                t = (seg.text or "").strip()
-                if t:
-                    parts.append(t)
-            return " ".join(parts).strip()
+
+            def _run_live(active_model: Any) -> str:
+                segments_iter, _ = active_model.transcribe(cleaned, **live_kwargs)
+                parts = []
+                for seg in segments_iter:
+                    if stop_event is not None and stop_event.is_set():
+                        return ""
+                    t = (seg.text or "").strip()
+                    if t:
+                        parts.append(t)
+                return " ".join(parts).strip()
+
+            try:
+                return _run_live(model)
+            except Exception:
+                if used_device == "cuda":
+                    self._mark_cuda_failed(model_name)
+                    model = None
+                    model, _, _ = self._ensure_model(model_name, "cpu", "int8", on_status=on_status)
+                    return _run_live(model)
+                raise
         finally:
             self._infer_lock.release()

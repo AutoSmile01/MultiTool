@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
+import threading
 import traceback
-from pathlib import Path
+from datetime import datetime
 
 # Register NVIDIA CUDA 12 DLLs before importing ctranslate2 / faster-whisper
 from app.transcriber import register_cuda_dlls
@@ -13,193 +15,42 @@ register_cuda_dlls()
 import webview
 from webview.dom import DOMEventHandler
 
-from app.api import MEDIA_EXTENSIONS, MultiToolAPI
-from app.config import ensure_directories
+from app.api import MultiToolAPI
+from app.config import DATA_DIR, ensure_directories, load_settings
+from app.system_utils import SingleInstanceGuard
+from app.tray import TrayManager
+from app.window_utils import (
+    APP_DIR,
+    APP_TITLE,
+    BASE_DIR,
+    ICON_PATH,
+    apply_window_icon,
+    bring_window_to_front,
+    clear_taskbar_properties,
+    get_theme_background_color,
+    set_windows_app_id,
+)
 
-APP_DIR = Path(__file__).resolve().parent
-BASE_DIR = APP_DIR.parent
 WEB_DIR = APP_DIR / "web"
-ICON_PATH = APP_DIR / "assets" / "icon.ico"
-EXE_PATH = BASE_DIR / "MultiTool.exe"
-APP_TITLE = "MultiTool"
-APP_USER_MODEL_ID = "MaxP.MultiTool.App.1"
 
 
-def _set_windows_app_id() -> None:
-    if os.name != "nt":
+def _bind_drag_and_drop(window: webview.Window, api: MultiToolAPI, bound_flag: list[bool]) -> None:
+    if bound_flag[0]:
         return
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
-    except Exception:
-        pass
+    bound_flag[0] = True
 
-
-def _configure_taskbar_relaunch(hwnd: int) -> None:
-    """Tell Windows Taskbar to pin MultiTool.exe + custom icon instead of pythonw.exe."""
-    if os.name != "nt" or not hwnd or not EXE_PATH.exists():
-        return
-    try:
-        from ctypes import POINTER, Structure, byref, c_void_p, c_wchar_p, cast, windll
-        from ctypes.wintypes import DWORD, LONG, WORD
-
-        class GUID(Structure):
-            _fields_ = [
-                ("Data1", DWORD),
-                ("Data2", WORD),
-                ("Data3", WORD),
-                ("Data4", ctypes.c_ubyte * 8),
-            ]
-
-            @classmethod
-            def from_str(cls, s: str) -> "GUID":
-                import uuid
-
-                u = uuid.UUID(s)
-                return cls.from_buffer_copy(u.bytes_le)
-
-        class PROPERTYKEY(Structure):
-            _fields_ = [("fmtid", GUID), ("pid", DWORD)]
-
-        class PROPVARIANT(Structure):
-            _fields_ = [
-                ("vt", WORD),
-                ("wReserved1", WORD),
-                ("wReserved2", WORD),
-                ("wReserved3", WORD),
-                ("pwszVal", c_wchar_p),
-                ("pad", c_void_p),
-            ]
-
-        IID_IPropertyStore = GUID.from_str("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")
-        FMTID_AppUserModel = GUID.from_str("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}")
-
-        PKEY_ID = PROPERTYKEY(FMTID_AppUserModel, 5)
-        PKEY_RELAUNCH_CMD = PROPERTYKEY(FMTID_AppUserModel, 2)
-        PKEY_RELAUNCH_ICON = PROPERTYKEY(FMTID_AppUserModel, 3)
-        PKEY_RELAUNCH_NAME = PROPERTYKEY(FMTID_AppUserModel, 4)
-
-        shell32 = windll.shell32
-        store_ptr = c_void_p()
-
-        hr = shell32.SHGetPropertyStoreForWindow(
-            c_void_p(hwnd), byref(IID_IPropertyStore), byref(store_ptr)
-        )
-        if hr != 0 or not store_ptr.value:
-            return
-
-        vtable = cast(store_ptr, POINTER(POINTER(c_void_p))).contents
-        SetValue = ctypes.WINFUNCTYPE(LONG, c_void_p, POINTER(PROPERTYKEY), POINTER(PROPVARIANT))(vtable[6])
-        Commit = ctypes.WINFUNCTYPE(LONG, c_void_p)(vtable[7])
-        Release = ctypes.WINFUNCTYPE(DWORD, c_void_p)(vtable[2])
-
-        def _set_str(pkey: PROPERTYKEY, value: str) -> None:
-            pv = PROPVARIANT()
-            pv.vt = 31  # VT_LPWSTR
-            pv.pwszVal = c_wchar_p(value)
-            SetValue(store_ptr, byref(pkey), byref(pv))
-
-        _set_str(PKEY_ID, APP_USER_MODEL_ID)
-        _set_str(PKEY_RELAUNCH_CMD, f'"{EXE_PATH}"')
-        _set_str(PKEY_RELAUNCH_NAME, APP_TITLE)
-        if ICON_PATH.exists():
-            _set_str(PKEY_RELAUNCH_ICON, f"{ICON_PATH},0")
-
-        Commit(store_ptr)
-        Release(store_ptr)
-    except Exception:
-        pass
-
-
-_ICON_APPLIED_WINDOWS: set[tuple[int, int]] = set()
-
-
-def apply_window_icon(window: webview.Window, title: str) -> None:
-    if os.name != "nt" or not ICON_PATH.exists():
-        return
-    try:
-        native = getattr(window, "native", None)
-        if native is not None:
-            import System.Drawing  # type: ignore
-
-            icon_obj = System.Drawing.Icon(str(ICON_PATH))
-
-            def _set_icon() -> None:
-                native.Icon = icon_obj
-
-            if getattr(native, "InvokeRequired", False):
-                import System  # type: ignore
-
-                native.Invoke(System.Action(_set_icon))
-            else:
-                _set_icon()
-    except Exception:
-        pass
-
-    try:
-        from ctypes import c_int, c_uint, c_void_p, c_wchar_p
-        from ctypes.wintypes import HWND, LPARAM, WPARAM
-
-        user32 = ctypes.windll.user32
-        user32.FindWindowW.argtypes = [c_wchar_p, c_wchar_p]
-        user32.FindWindowW.restype = HWND
-        user32.LoadImageW.argtypes = [c_void_p, c_wchar_p, c_uint, c_int, c_int, c_uint]
-        user32.LoadImageW.restype = c_void_p
-        user32.SendMessageW.argtypes = [HWND, c_uint, WPARAM, LPARAM]
-        user32.SendMessageW.restype = ctypes.c_ssize_t
-
-        hwnd = user32.FindWindowW(None, title)
-        win_key = (id(window), int(hwnd)) if hwnd else None
-        if hwnd and win_key not in _ICON_APPLIED_WINDOWS:
-            _ICON_APPLIED_WINDOWS.add(win_key)
-            IMAGE_ICON = 1
-            LR_LOADFROMFILE = 0x0010
-            LR_DEFAULTSIZE = 0x0040
-            WM_SETICON = 0x0080
-            hicon_big = user32.LoadImageW(
-                None, str(ICON_PATH), IMAGE_ICON, 48, 48, LR_LOADFROMFILE
-            )
-            hicon_small = user32.LoadImageW(
-                None, str(ICON_PATH), IMAGE_ICON, 16, 16, LR_LOADFROMFILE | LR_DEFAULTSIZE
-            )
-            if hicon_big:
-                user32.SendMessageW(hwnd, WM_SETICON, 1, hicon_big)
-            if hicon_small:
-                user32.SendMessageW(hwnd, WM_SETICON, 0, hicon_small)
-            if title == APP_TITLE:
-                _configure_taskbar_relaunch(hwnd)
-    except Exception:
-        pass
-
-
-def _bind_drag_and_drop(window: webview.Window, api: MultiToolAPI) -> None:
     def on_dragover(e: dict) -> None:
         pass
 
     def on_drop(e: dict) -> None:
         files = (e.get("dataTransfer") or {}).get("files") or []
-        for f in files:
-            full_path = f.get("pywebviewFullPath")
-            if not full_path:
-                continue
-            ext = Path(full_path).suffix.lower()
-            if ext == ".blend":
-                api._emit("switch_tool", {"tool": "render"})
-                res = api.load_blend_project(full_path)
-                if not res.get("ok") and res.get("error"):
-                    api._emit("project_load_error", {"error": res["error"]})
-            elif ext in MEDIA_EXTENSIONS:
-                api._emit("switch_tool", {"tool": "transcriber"})
-                res = api.transcribe_file_path(full_path)
-                if not res.get("ok") and res.get("error"):
-                    api._emit("transcribe_error", {"error": res["error"]})
-            else:
-                api._emit(
-                    "drop_error",
-                    {
-                        "error": f"Неподдерживаемый формат ({ext or 'без расширения'}). Поддерживаются .blend и аудио/видео файлы."
-                    },
-                )
-            break
+        paths = [
+            str(f.get("pywebviewFullPath"))
+            for f in files
+            if f.get("pywebviewFullPath")
+        ]
+        if paths:
+            api.handle_dropped_paths(paths)
 
     try:
         window.dom.document.events.dragover += DOMEventHandler(
@@ -209,47 +60,194 @@ def _bind_drag_and_drop(window: webview.Window, api: MultiToolAPI) -> None:
             on_drop, prevent_default=True, stop_propagation=False
         )
     except Exception:
-        pass
+        bound_flag[0] = False
 
 
 def main() -> None:
-    _set_windows_app_id()
+    set_windows_app_id()
     ensure_directories()
-    api = MultiToolAPI()
-    index_url = (WEB_DIR / "index.html").resolve().as_uri()
-    api.set_web_url(index_url)
+    cli_args = {a.strip().lower() for a in sys.argv[1:]}
+    launched_minimized = ("--minimized" in cli_args) or ("--autostart" in cli_args)
 
-    window = webview.create_window(
-        title=APP_TITLE,
-        url=index_url,
-        js_api=api,
-        width=1240,
-        height=820,
-        min_size=(920, 620),
-        background_color="#080c14",
-        text_select=True,
-    )
-    api.bind_window(window)
+    instance_guard = SingleInstanceGuard()
+    if not instance_guard.acquire():
+        if not launched_minimized:
+            instance_guard.notify_existing("SHOW")
+        return
 
-    def on_shown() -> None:
-        apply_window_icon(window, APP_TITLE)
+    # Start wake listener immediately so a second launch during startup never hits a stale port
+    pending_show = threading.Event()
+    window_ready = threading.Event()
+    window_ref: list[webview.Window | None] = [None]
+    api: MultiToolAPI | None = None
+    tray: TrayManager | None = None
 
-    def on_loaded() -> None:
-        apply_window_icon(window, APP_TITLE)
-        _bind_drag_and_drop(window, api)
+    def show_main_window() -> None:
+        win = window_ref[0]
+        if win is None or not window_ready.is_set():
+            pending_show.set()
+            return
+        bring_window_to_front(win)
 
-    def on_closed() -> None:
-        api.shutdown()
+    try:
+        instance_guard.start_listener(show_main_window)
 
-    window.events.shown += on_shown
-    window.events.loaded += on_loaded
-    window.events.closed += on_closed
+        startup_settings = load_settings(detect_blender=True)
+        start_hidden = launched_minimized and bool(startup_settings.get("start_minimized_to_tray", True))
 
-    debug_mode = os.environ.get("MULTITOOL_DEBUG", "0") == "1"
-    start_kwargs: dict = {"debug": debug_mode}
-    if ICON_PATH.exists():
-        start_kwargs["icon"] = str(ICON_PATH)
-    webview.start(**start_kwargs)
+        api = MultiToolAPI(started_minimized=launched_minimized, initial_settings=startup_settings)
+        index_url = (WEB_DIR / "index.html").resolve().as_uri()
+        api.set_web_url(index_url)
+
+        bg_color = get_theme_background_color(startup_settings.get("theme"))
+        window = webview.create_window(
+            title=APP_TITLE,
+            url=index_url,
+            js_api=getattr(api, "js_facade", api),
+            width=1240,
+            height=820,
+            min_size=(640, 520),
+            background_color=bg_color,
+            text_select=True,
+            hidden=start_hidden,
+        )
+        window_ref[0] = window
+        api.bind_window(window)
+
+        force_exit = threading.Event()
+        tray_balloon_shown = [False]
+        dnd_bound = [False]
+
+        def exit_application() -> None:
+            force_exit.set()
+            try:
+                if tray is not None:
+                    tray.dispose()
+            except Exception:
+                pass
+            try:
+                if api is not None:
+                    api.close_settings_window()
+            except Exception:
+                pass
+            try:
+                clear_taskbar_properties(window)
+            except Exception:
+                pass
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+        tray = TrayManager(
+            icon_path=ICON_PATH,
+            title=APP_TITLE,
+            on_show=show_main_window,
+            on_toggle_pause=lambda: api.toggle_pause() if api else None,
+            on_stop_render=lambda: api.stop_render() if api else None,
+            on_exit=exit_application,
+            get_render_status=lambda: api.get_render_status() if api else {},
+        )
+        api.bind_tray(tray)
+
+        def on_before_show() -> None:
+            apply_window_icon(window, APP_TITLE, before_show=True)
+
+        def on_shown() -> None:
+            apply_window_icon(window, APP_TITLE)
+            if tray is not None:
+                tray.attach(window)
+
+        def on_loaded() -> None:
+            apply_window_icon(window, APP_TITLE)
+            if tray is not None:
+                tray.attach(window)
+            if api is not None:
+                api.mark_window_ready(window)
+                _bind_drag_and_drop(window, api, dnd_bound)
+            window_ready.set()
+            if pending_show.is_set():
+                pending_show.clear()
+                bring_window_to_front(window)
+
+        def on_closing() -> bool | None:
+            if force_exit.is_set():
+                clear_taskbar_properties(window)
+                return True
+            if api is not None and api.should_close_to_tray():
+                if tray is not None:
+                    tray.attach(window)
+                try:
+                    api.close_settings_window()
+                except Exception:
+                    pass
+                try:
+                    window.hide()
+                except Exception:
+                    pass
+                if not tray_balloon_shown[0] and tray is not None:
+                    tray_balloon_shown[0] = True
+                    active_parts: list[str] = []
+                    if api.get_render_status().get("running"):
+                        active_parts.append("рендер")
+                    if getattr(api, "is_converter_busy", lambda: False)():
+                        active_parts.append("конвертация")
+                    if getattr(api, "is_upscaler_busy", lambda: False)():
+                        active_parts.append("апскейл")
+                    if api.get_telegram_bot_status().get("running"):
+                        active_parts.append("Telegram-пульт")
+                    if active_parts:
+                        note = f"Свёрнуто в трей. Активно в фоне: {', '.join(active_parts)}."
+                    else:
+                        note = "Свёрнуто в трей. Нажми на иконку в трее, чтобы вернуть окно."
+                    tray.show_balloon(APP_TITLE, note)
+                return False
+            clear_taskbar_properties(window)
+            return True
+
+        def on_closed() -> None:
+            window_ready.clear()
+            if api is not None:
+                api.mark_window_closed(window)
+            if tray is not None:
+                tray.dispose()
+            if api is not None:
+                api.shutdown()
+            instance_guard.release()
+
+        window.events.before_show += on_before_show
+        window.events.shown += on_shown
+        window.events.loaded += on_loaded
+        window.events.closing += on_closing
+        window.events.closed += on_closed
+
+        debug_mode = os.environ.get("MULTITOOL_DEBUG", "0") == "1"
+        webview_cache_dir = DATA_DIR / "webview_cache"
+        webview_cache_dir.mkdir(parents=True, exist_ok=True)
+        start_kwargs: dict = {
+            "debug": debug_mode,
+            "private_mode": False,
+            "storage_path": str(webview_cache_dir),
+        }
+        if ICON_PATH.exists():
+            start_kwargs["icon"] = str(ICON_PATH)
+        webview.start(**start_kwargs)
+    finally:
+        window_ready.clear()
+        if tray is not None:
+            try:
+                tray.dispose()
+            except Exception:
+                pass
+        if api is not None:
+            try:
+                api.shutdown()
+            except Exception:
+                pass
+        try:
+            instance_guard.release()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
@@ -260,7 +258,9 @@ if __name__ == "__main__":
         try:
             log_dir = BASE_DIR / "data"
             log_dir.mkdir(parents=True, exist_ok=True)
-            (log_dir / "crash.log").write_text(err_text, encoding="utf-8")
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with (log_dir / "crash.log").open("a", encoding="utf-8") as fh:
+                fh.write(f"\n=== MultiTool crash ({stamp}) ===\n{err_text}\n")
         except Exception:
             pass
         if os.name == "nt":

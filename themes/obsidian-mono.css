@@ -9,24 +9,27 @@
   --bg-surface-hover: #1c1c22;
   --bg-elevated: #18181d;
   --bg-input: #0c0c0f;
+  --overlay-bg: rgba(9, 9, 11, 0.8);
 
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-subtle: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.22);
 
   --text-primary: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  --text-secondary: #a8a8b3;
+  --text-muted: #8a8a94;
 
   --accent: #e4e4e7;
   --accent-hover: #ffffff;
   --accent-soft: rgba(255, 255, 255, 0.1);
   --accent-glow: rgba(255, 255, 255, 0.22);
+  --on-accent: #09090b;
 
   --danger: #f87171;
-  --danger-soft: rgba(248, 113, 113, 0.14);
+  --danger-soft: rgba(248, 113, 113, 0.15);
   --success: #4ade80;
-  --success-soft: rgba(74, 222, 128, 0.14);
+  --success-soft: rgba(74, 222, 128, 0.15);
   --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.15);
 
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -35,9 +38,15 @@
 
   --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
   --wave-color: #e4e4e7;
-  --wave-idle: rgba(255, 255, 255, 0.18);
+  --wave-idle: rgba(255, 255, 255, 0.2);
 }
 
-.btn-primary {
-  color: #09090b !important;
+.workspace-bar {
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.tool-tab.active {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
 }

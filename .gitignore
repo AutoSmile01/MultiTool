@@ -15,6 +15,7 @@ __pycache__/
 *.egg-info/
 
 # Runtime app data, personal settings, projects, recordings, renders & transcripts
+bin/
 data/
 renders/
 transcripts/

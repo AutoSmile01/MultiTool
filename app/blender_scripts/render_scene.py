@@ -14,7 +14,7 @@ VIDEO_FORMATS = {"FFMPEG", "AVI_JPEG", "AVI_RAW"}
 
 def _emit(event: str, **data) -> None:
     payload = {"event": event, **data}
-    print(f"@@RQ@@{json.dumps(payload, ensure_ascii=False)}", flush=True)
+    print(f"@@RQ@@{json.dumps(payload, ensure_ascii=True)}", flush=True)
 
 
 def _get_job_path() -> Path:
@@ -131,7 +131,8 @@ def main() -> None:
 
     scene = bpy.data.scenes[scene_name]
     try:
-        bpy.context.window.scene = scene
+        if getattr(bpy.context, "window", None) is not None:
+            bpy.context.window.scene = scene
     except Exception:
         pass
 
@@ -161,24 +162,63 @@ def main() -> None:
 
     file_format = str(scene.render.image_settings.file_format)
     media_type = str(getattr(scene.render.image_settings, "media_type", "") or "")
-    frames = list(range(frame_start, frame_end + 1, frame_step))
+    raw_frames_list = job.get("frames_list")
+    if isinstance(raw_frames_list, list) and raw_frames_list:
+        frames: list[int] | range = sorted(set(int(f) for f in raw_frames_list))
+        custom_frames_mode = True
+    else:
+        frames = range(frame_start, frame_end + 1, frame_step)
+        custom_frames_mode = False
     total_frames = len(frames)
+    if total_frames > 500_000:
+        _emit(
+            "error",
+            message=f"Слишком большой диапазон кадров ({total_frames}). Проверь Start/End/Step.",
+        )
+        sys.exit(6)
 
     _emit(
         "scene_start",
         scene=scene_name,
         engine=scene.render.engine,
         file_format=file_format,
+        media_type=media_type,
         total_frames=total_frames,
-        frame_start=frame_start,
-        frame_end=frame_end,
+        frame_start=frames[0] if total_frames else frame_start,
+        frame_end=frames[-1] if total_frames else frame_end,
         output_dir=str(output_dir),
+        custom_frames=custom_frames_mode,
     )
 
+    def _run_render_op(**kwargs) -> None:
+        try:
+            if hasattr(bpy.context, "temp_override"):
+                with bpy.context.temp_override(scene=scene):
+                    res = bpy.ops.render.render(**kwargs)
+            else:
+                res = bpy.ops.render.render(**kwargs)
+        except Exception as exc:
+            _emit("error", message=f"Ошибка рендера Blender: {exc}")
+            sys.exit(4)
+        if not (isinstance(res, (set, list, tuple)) and "FINISHED" in res):
+            if stop_flag and stop_flag.exists():
+                return
+            _emit("error", message=f"Рендер Blender не завершился корректно (статус: {res})")
+            sys.exit(4)
+
     if file_format in VIDEO_FORMATS or media_type == "VIDEO":
+        if custom_frames_mode:
+            _emit(
+                "error",
+                message="Дорендер отдельных кадров поддерживается только для секвенций изображений (PNG, JPEG, OpenEXR), а не для видеофайла.",
+            )
+            sys.exit(5)
+        if stop_flag and stop_flag.exists():
+            _emit("stopped", scene=scene_name, rendered_frames=0)
+            return
         base_name = file_prefix.rstrip("_") or scene_name
         scene.render.filepath = str(output_dir / f"{base_name}_")
-        bpy.ops.render.render(animation=True, scene=scene.name)
+        _run_render_op(animation=True, scene=scene.name)
         _emit("scene_done", scene=scene_name, rendered_frames=total_frames)
         return
 
@@ -208,7 +248,7 @@ def main() -> None:
         scene.render.filepath = str(output_dir / frame_name)
         frame_t0 = time.perf_counter()
         _emit("frame_start", scene=scene_name, frame=frame, index=idx, total_frames=total_frames)
-        bpy.ops.render.render(write_still=True, scene=scene.name)
+        _run_render_op(write_still=True, scene=scene.name)
         frame_elapsed = round(time.perf_counter() - frame_t0, 2)
         rendered += 1
         _emit(

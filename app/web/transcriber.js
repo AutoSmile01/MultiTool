@@ -25,10 +25,14 @@
     recording: false,
     paused: false,
     transcribing: false,
+    toggling: false,
+    forceNewRecording: false,
     appendPrefix: "",
     appendTargetId: null,
     pollTimer: null,
+    pollSeq: 0,
     saveTimer: null,
+    resizeTimer: null,
   };
 
   function updateTabActivity() {
@@ -68,15 +72,38 @@
 
   function updateIdleDockLabel() {
     if (tState.recording) return;
-    $("rec-state-label").textContent = tState.activeItemId
-      ? "Дозаписать в этот текст"
-      : "Готов к записи";
+    const chip = $("btn-rec-mode-toggle");
+    if (tState.activeItemId) {
+      const isAppend = !tState.forceNewRecording;
+      $("rec-state-label").textContent = isAppend ? "Дозапись в этот текст" : "Новая запись";
+      if (chip) {
+        chip.textContent = isAppend ? "Дозапись" : "Новая";
+        chip.classList.toggle("active", isAppend);
+        chip.classList.remove("hidden");
+      }
+    } else {
+      $("rec-state-label").textContent = "Готов к записи";
+      chip?.classList.add("hidden");
+    }
   }
 
-  function resetEditorToEmpty() {
+  function setEditorReadOnly(locked) {
+    const ed = $("transcript-editor");
+    const ttl = $("transcript-title-input");
+    if (ed) ed.readOnly = Boolean(locked);
+    if (ttl) ttl.readOnly = Boolean(locked);
+  }
+
+  async function resetEditorToEmpty(skipFlush = false) {
     if (tState.recording || tState.transcribing) {
       MT.showToast("Дождись окончания текущей записи или расшифровки");
       return;
+    }
+    if (!skipFlush) {
+      await flushAutosave();
+    } else if (tState.saveTimer) {
+      clearTimeout(tState.saveTimer);
+      tState.saveTimer = null;
     }
     tState.activeItemId = null;
     tState.appendPrefix = "";
@@ -94,25 +121,29 @@
   }
 
   // ------------------------------------------------------------------
-  // Waveform Canvas
+  // Waveform Canvas (zoom-aware crisp DPR sizing)
   // ------------------------------------------------------------------
   function drawWaveform(levels) {
+    tState.lastLevels = Array.isArray(levels) ? levels : null;
     const canvas = $("waveform-canvas");
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    const dpr = window.devicePixelRatio || 1;
+    const styles = getComputedStyle(document.documentElement);
+    const zoom = Math.max(0.5, parseFloat(styles.getPropertyValue("--ui-zoom")) || 1);
+    const dpr = (window.devicePixelRatio || 1) * zoom;
     const rect = canvas.getBoundingClientRect();
-    const width = Math.max(120, Math.floor(rect.width || 320));
-    const height = Math.max(36, Math.floor(rect.height || 36));
+    const width = Math.max(120, Math.floor(canvas.clientWidth || (rect.width ? rect.width / zoom : 320)));
+    const height = Math.max(24, Math.floor(canvas.clientHeight || (rect.height ? rect.height / zoom : 34)));
 
-    if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
-      canvas.width = width * dpr;
-      canvas.height = height * dpr;
+    const backingW = Math.max(1, Math.round(width * dpr));
+    const backingH = Math.max(1, Math.round(height * dpr));
+    if (canvas.width !== backingW || canvas.height !== backingH) {
+      canvas.width = backingW;
+      canvas.height = backingH;
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const styles = getComputedStyle(document.documentElement);
     const activeColor = styles.getPropertyValue("--wave-color").trim() || "#3b82f6";
     const idleColor = styles.getPropertyValue("--wave-idle").trim() || "rgba(148,163,184,0.22)";
 
@@ -151,7 +182,9 @@
   function setRecordingUI(isRecording, isPaused = false) {
     tState.recording = isRecording;
     tState.paused = isPaused;
+    setEditorReadOnly(isRecording || tState.transcribing);
     updateTabActivity();
+    $("btn-rec-mode-toggle")?.classList.toggle("hidden", isRecording || !tState.activeItemId);
 
     $("btn-rec-main").classList.toggle("recording", isRecording);
     $("rec-timer").classList.toggle("recording", isRecording && !isPaused);
@@ -186,11 +219,13 @@
 
   function startStatusPolling() {
     stopStatusPolling();
-    tState.pollTimer = setInterval(async () => {
-      if (!tState.recording) return;
+    const mySeq = ++tState.pollSeq;
+    const tick = async () => {
+      if (!tState.recording || tState.pollSeq !== mySeq) return;
       try {
         const st = await window.pywebview.api.get_recording_status();
-        if (!st.recording) {
+        if (tState.pollSeq !== mySeq) return;
+        if (!st || !st.recording) {
           stopStatusPolling();
           setRecordingUI(false);
           return;
@@ -198,50 +233,64 @@
         $("rec-timer").textContent = MT.formatDuration(st.elapsed);
         drawWaveform(st.levels || []);
       } catch (_) {}
-    }, 55);
+      if (tState.recording && tState.pollSeq === mySeq) {
+        tState.pollTimer = setTimeout(tick, 60);
+      }
+    };
+    tState.pollTimer = setTimeout(tick, 60);
   }
 
   function stopStatusPolling() {
+    tState.pollSeq += 1;
     if (tState.pollTimer) {
-      clearInterval(tState.pollTimer);
+      clearTimeout(tState.pollTimer);
       tState.pollTimer = null;
     }
   }
 
   async function handleRecordToggle(fromHotkey = false) {
-    if (!tState.recording) {
-      if (tState.transcribing) {
-        MT.showToast("Дождись окончания текущей расшифровки");
-        return;
-      }
-      const targetId = tState.activeItemId || null;
-      tState.appendTargetId = targetId;
-      tState.appendPrefix = targetId ? ($("transcript-editor").value || "").trimEnd() : "";
+    if (tState.toggling) return;
+    tState.toggling = true;
+    try {
+      if (!tState.recording) {
+        if (tState.transcribing) {
+          MT.showToast("Дождись окончания текущей расшифровки");
+          return;
+        }
+        await flushAutosave();
+        const isBackgroundHotkey = fromHotkey && MT.state.activeTool !== "transcriber";
+        const useAppend = Boolean(tState.activeItemId) && !tState.forceNewRecording && !isBackgroundHotkey;
+        const targetId = useAppend ? tState.activeItemId : null;
+        tState.appendTargetId = targetId;
+        tState.appendPrefix = targetId ? ($("transcript-editor").value || "").trimEnd() : "";
 
-      const res = await window.pywebview.api.start_recording(targetId);
-      if (!res.ok) {
-        tState.appendTargetId = null;
-        tState.appendPrefix = "";
-        MT.showToast(res.error || "Не удалось начать запись", "error");
-        return;
+        const res = await window.pywebview.api.start_recording(targetId);
+        if (!res?.ok) {
+          tState.appendTargetId = null;
+          tState.appendPrefix = "";
+          MT.showToast(res?.error || "Не удалось начать запись", "error");
+          return;
+        }
+        setTranscriptMode("text");
+        setRecordingUI(true, false);
+        startStatusPolling();
+      } else {
+        stopStatusPolling();
+        setRecordingUI(false);
+        const res = await window.pywebview.api.stop_recording_and_transcribe(fromHotkey);
+        if (!res?.ok) {
+          MT.showToast(res?.error || "Ошибка остановки записи", "error");
+        }
       }
-      setTranscriptMode("text");
-      setRecordingUI(true, false);
-      startStatusPolling();
-    } else {
-      stopStatusPolling();
-      setRecordingUI(false);
-      const res = await window.pywebview.api.stop_recording_and_transcribe(fromHotkey);
-      if (!res.ok) {
-        MT.showToast(res.error || "Ошибка остановки записи", "error");
-      }
+    } finally {
+      tState.toggling = false;
     }
   }
 
   async function handleRecordPause() {
     if (!tState.recording) return;
     const res = await window.pywebview.api.pause_recording();
-    if (res.ok) {
+    if (res?.ok) {
       setRecordingUI(true, Boolean(res.paused));
     }
   }
@@ -293,10 +342,11 @@
     for (const item of items) {
       const row = document.createElement("div");
       row.className = `history-item${item.id === tState.activeItemId ? " active" : ""}`;
+      row.dataset.itemId = item.id;
       const iconSvg =
         item.source_type === "file"
-          ? '<svg class="history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>'
-          : '<svg class="history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>';
+          ? '<svg class="history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>'
+          : '<svg class="history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>';
 
       row.innerHTML = `
         <div class="history-item-top">
@@ -307,8 +357,8 @@
           <span class="history-item-date"></span>
           <span class="history-item-dur"></span>
         </div>
-        <button class="history-delete" title="Удалить">
-          <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <button type="button" class="history-delete" title="Удалить" aria-label="Удалить запись из истории">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
           </svg>
         </button>
@@ -324,11 +374,19 @@
 
       row.querySelector(".history-delete").addEventListener("click", async (e) => {
         e.stopPropagation();
+        if (tState.activeItemId === item.id && (tState.recording || tState.transcribing)) {
+          MT.showToast("Нельзя удалить запись во время активной обработки", "error");
+          return;
+        }
+        if (tState.activeItemId === item.id && tState.saveTimer) {
+          clearTimeout(tState.saveTimer);
+          tState.saveTimer = null;
+        }
         const res = await window.pywebview.api.delete_history_item(item.id);
-        if (res.ok) {
+        if (res?.ok) {
           MT.state.history = res.history || [];
           if (tState.activeItemId === item.id) {
-            resetEditorToEmpty();
+            await resetEditorToEmpty(true);
           } else {
             renderHistory();
           }
@@ -340,20 +398,38 @@
     }
   }
 
-  function openHistoryItem(id, force = false) {
+  async function openHistoryItem(id, force = false) {
     if (!force && (tState.recording || tState.transcribing)) {
       MT.showToast("Дождись окончания текущей записи или расшифровки");
       return;
     }
-    const item = MT.state.history.find((i) => i.id === id);
-    if (!item) return;
+    if (tState.activeItemId && tState.activeItemId !== id) {
+      await flushAutosave();
+    }
+    let idx = MT.state.history.findIndex((i) => i.id === id);
+    if (idx < 0) return;
+    let item = MT.state.history[idx];
     tState.activeItemId = item.id;
     renderHistory();
+
+    if (item.segments === undefined && item.has_segments && window.pywebview?.api?.get_history_item) {
+      try {
+        const fullRes = await window.pywebview.api.get_history_item(id);
+        if (fullRes?.ok && fullRes.item && tState.activeItemId === id) {
+          idx = MT.state.history.findIndex((i) => i.id === id);
+          if (idx >= 0) MT.state.history[idx] = fullRes.item;
+          item = fullRes.item;
+        }
+      } catch (_) {}
+    }
+    if (tState.activeItemId !== id) return;
 
     $("transcript-title-input").value = item.title || "";
     $("transcript-editor").value = item.text || "";
 
     const metaParts = [];
+    if (item.source_type === "telegram") metaParts.push("Telegram");
+    else if (item.source_type === "dictation") metaParts.push("Диктовка");
     if (item.created_at) metaParts.push(item.created_at);
     if (item.duration) metaParts.push(MT.formatDuration(item.duration));
     const spkTotal = Object.keys(item.speakers || {}).length;
@@ -441,7 +517,9 @@
         saving = true;
         try {
           await flushAutosave();
+          if (tState.activeItemId !== item.id) return;
           const res = await window.pywebview.api.rename_speaker(item.id, speakerId, proposed);
+          if (tState.activeItemId !== item.id) return;
           if (res && res.ok && res.item) {
             const idx = MT.state.history.findIndex((i) => i.id === item.id);
             if (idx >= 0) MT.state.history[idx] = res.item;
@@ -528,9 +606,8 @@
         spkBadge.appendChild(dot);
         spkBadge.appendChild(lbl);
         spkBadge.addEventListener("click", () => {
-          const targetInput = document.querySelector(
-            `.speaker-name-input[data-speaker-id="${seg.speaker}"]`
-          );
+          const safeId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(seg.speaker) : seg.speaker;
+          const targetInput = document.querySelector(`.speaker-name-input[data-speaker-id="${safeId}"]`);
           if (targetInput) {
             targetInput.focus();
             targetInput.select();
@@ -569,51 +646,82 @@
     const text = $("transcript-editor").value;
     const title = $("transcript-title-input").value;
     const res = await window.pywebview.api.update_transcript(id, text, title);
-    if (res.ok && res.item) {
+    if (res?.ok && res.item) {
       const idx = MT.state.history.findIndex((i) => i.id === id);
       if (idx >= 0) MT.state.history[idx] = res.item;
       renderHistory();
-      $("save-status").textContent = `Сохранено в ${res.item.updated_at || ""}`;
+      if (tState.activeItemId === id) {
+        $("save-status").textContent = `Сохранено в ${res.item.updated_at || ""}`;
+      }
     }
+  }
+
+  function updateHistoryItemTitleInPlace(id, newTitle) {
+    const list = $("history-list");
+    if (!list) return false;
+    const row = Array.from(list.children).find((el) => el.dataset && el.dataset.itemId === id);
+    if (!row) return false;
+    const titleEl = row.querySelector(".history-item-title");
+    if (titleEl) titleEl.textContent = newTitle || "Без названия";
+    return true;
   }
 
   function scheduleAutosave() {
     if (!tState.activeItemId) return;
     $("save-status").textContent = "Сохранение...";
     clearTimeout(tState.saveTimer);
+    const scheduledId = tState.activeItemId;
     tState.saveTimer = setTimeout(() => {
       tState.saveTimer = null;
-      const id = tState.activeItemId;
-      if (!id) return;
+      if (!scheduledId || tState.activeItemId !== scheduledId) return;
       const text = $("transcript-editor").value;
       const title = $("transcript-title-input").value;
-      window.pywebview.api.update_transcript(id, text, title).then((res) => {
-        if (res.ok && res.item) {
-          const idx = MT.state.history.findIndex((i) => i.id === id);
+      window.pywebview.api.update_transcript(scheduledId, text, title).then((res) => {
+        if (res?.ok && res.item) {
+          const idx = MT.state.history.findIndex((i) => i.id === scheduledId);
           if (idx >= 0) MT.state.history[idx] = res.item;
-          renderHistory();
-          $("save-status").textContent = `Сохранено в ${res.item.updated_at || ""}`;
+          if (!updateHistoryItemTitleInPlace(scheduledId, res.item.title)) {
+            renderHistory();
+          }
+          if (tState.activeItemId === scheduledId) {
+            $("save-status").textContent = `Сохранено в ${res.item.updated_at || ""}`;
+          }
         }
       });
     }, 450);
   }
 
+  function applyRulesToString(str, rules) {
+    let out = String(str || "");
+    for (const r of rules) {
+      if (!r.find) continue;
+      const escaped = r.find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(escaped, "gi"), () => r.replace || "");
+    }
+    return out;
+  }
+
   function bindEvents() {
-    $("btn-new-session").addEventListener("click", resetEditorToEmpty);
+    $("btn-new-session").addEventListener("click", () => resetEditorToEmpty(false));
     $("history-search").addEventListener("input", renderHistory);
     $("hw-indicator").addEventListener("click", () => window.pywebview.api.open_settings_window("engine"));
 
     $("btn-rec-main").addEventListener("click", () => handleRecordToggle(false));
     $("btn-rec-pause").addEventListener("click", handleRecordPause);
     $("btn-rec-cancel").addEventListener("click", handleRecordCancel);
+    $("btn-rec-mode-toggle")?.addEventListener("click", () => {
+      tState.forceNewRecording = !tState.forceNewRecording;
+      updateIdleDockLabel();
+    });
 
     $("btn-pick-file").addEventListener("click", async () => {
       if (tState.recording) {
         MT.showToast("Сначала останови или отмени текущую запись", "error");
         return;
       }
+      await flushAutosave();
       const res = await window.pywebview.api.pick_media_file();
-      if (!res.ok && !res.cancelled) {
+      if (res && !res.ok && !res.cancelled) {
         MT.showToast(res.error || "Не удалось открыть файл", "error");
       }
     });
@@ -655,13 +763,18 @@
       else MT.showToast("Не удалось скопировать текст", "error");
     });
 
+    const closeExportDropdown = () => {
+      $("export-dropdown")?.classList.add("hidden");
+      $("btn-export-menu")?.setAttribute("aria-expanded", "false");
+    };
+
     $("btn-export-menu").addEventListener("click", (e) => {
       e.stopPropagation();
-      $("export-dropdown").classList.toggle("hidden");
+      const dd = $("export-dropdown");
+      const nowHidden = dd.classList.toggle("hidden");
+      $("btn-export-menu").setAttribute("aria-expanded", String(!nowHidden));
     });
-    document.addEventListener("click", () => {
-      $("export-dropdown").classList.add("hidden");
-    });
+    document.addEventListener("click", closeExportDropdown);
 
     document.querySelectorAll("[data-export]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -677,7 +790,7 @@
           const forceTs = raw.endsWith("-ts") ? true : null;
           const fmt = raw.replace("-ts", "");
           res = await window.pywebview.api.save_to_default_folder(tState.activeItemId, fmt, forceTs);
-          if (res.ok && res.item) {
+          if (res?.ok && res.item) {
             const idx = MT.state.history.findIndex((i) => i.id === tState.activeItemId);
             if (idx >= 0) MT.state.history[idx] = res.item;
             $("save-status").textContent = `Сохранено: ${res.path}`;
@@ -691,19 +804,60 @@
         else if (res && !res.cancelled) MT.showToast(res.error || "Ошибка сохранения", "error");
       });
     });
+
+    const scheduleWaveResize = () => {
+      if (tState._waveResizeRaf) return;
+      tState._waveResizeRaf = requestAnimationFrame(() => {
+        tState._waveResizeRaf = 0;
+        if (MT.state.activeTool === "transcriber") {
+          const levels = tState.recording && tState.lastLevels ? tState.lastLevels : new Array(56).fill(0);
+          drawWaveform(levels);
+        }
+      });
+    };
+
+    window.addEventListener("resize", scheduleWaveResize);
+    if (typeof ResizeObserver === "function") {
+      const waveArea = $("waveform-canvas")?.parentElement || $("waveform-canvas");
+      if (waveArea) {
+        new ResizeObserver(scheduleWaveResize).observe(waveArea);
+      }
+    }
   }
 
-  function onBackendEvent(eventName, payload) {
+  async function onBackendEvent(eventName, payload) {
     if (eventName === "apply_replacements_now") {
       if (tState.recording || tState.transcribing) return;
       const rules = MT.state.settings.word_replacements || [];
-      let text = $("transcript-editor").value || "";
-      if (!rules.length || !text) return;
-      for (const r of rules) {
-        if (!r.find) continue;
-        const escaped = r.find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        text = text.replace(new RegExp(escaped, "gi"), () => r.replace || "");
+      const currentText = $("transcript-editor").value || "";
+      if (!rules.length) return;
+
+      if (tState.activeItemId && typeof window.pywebview?.api?.apply_replacements_to_item === "function") {
+        if (tState.saveTimer) {
+          clearTimeout(tState.saveTimer);
+          tState.saveTimer = null;
+        }
+        const res = await window.pywebview.api.apply_replacements_to_item(
+          tState.activeItemId,
+          currentText
+        );
+        if (res?.ok && res.item) {
+          const idx = MT.state.history.findIndex((i) => i.id === res.item.id);
+          if (idx >= 0) MT.state.history[idx] = res.item;
+          $("transcript-editor").value = res.item.text || "";
+          updateWordStats(res.item.text || "");
+          renderSegments(res.item.segments || [], res.item.speakers || {});
+          renderHistory();
+          $("save-status").textContent = "Сохранено";
+          MT.showToast("Замены применены и сохранены", "success");
+        } else if (res?.error) {
+          MT.showToast(res.error, "error");
+        }
+        return;
       }
+
+      if (!currentText) return;
+      const text = applyRulesToString(currentText, rules);
       $("transcript-editor").value = text;
       updateWordStats(text);
       scheduleAutosave();
@@ -720,6 +874,7 @@
 
     if (eventName === "live_transcript") {
       if (!tState.recording) return;
+      if ((payload.append_to_id || null) !== (tState.appendTargetId || null)) return;
       const chunk = (payload.text || "").trim();
       if (!chunk) return;
       const combined = tState.appendPrefix ? `${tState.appendPrefix} ${chunk}` : chunk;
@@ -733,16 +888,20 @@
 
     if (eventName === "transcribe_start") {
       tState.transcribing = true;
+      setEditorReadOnly(true);
       updateTabActivity();
       const isAppend = Boolean(payload.append_to_id);
       if (!isAppend) {
         tState.activeItemId = null;
         tState.appendPrefix = "";
+        tState.forceNewRecording = false;
         renderSpeakersBar(null);
+        $("transcript-segments").innerHTML = "";
         renderHistory();
         $("transcript-title-input").value = payload.title || "";
-        if (!MT.state.settings.realtime_enabled) {
+        if (payload.source_type === "file" || !MT.state.settings.realtime_enabled) {
           $("transcript-editor").value = "";
+          updateWordStats("");
         }
       }
       $("progress-title").textContent = isAppend
@@ -782,6 +941,7 @@
 
     if (eventName === "transcribe_done") {
       tState.transcribing = false;
+      setEditorReadOnly(tState.recording);
       updateTabActivity();
       const item = payload.item;
       $("progress-banner").classList.add("hidden");
@@ -806,9 +966,16 @@
 
     if (eventName === "transcribe_error") {
       tState.transcribing = false;
+      setEditorReadOnly(tState.recording);
       updateTabActivity();
       $("progress-banner").classList.add("hidden");
       setShimmer(false);
+      if (tState.appendTargetId && tState.appendPrefix) {
+        $("transcript-editor").value = tState.appendPrefix;
+        updateWordStats(tState.appendPrefix);
+      } else if (!tState.activeItemId) {
+        $("transcript-meta-text").textContent = "";
+      }
       tState.appendTargetId = null;
       tState.appendPrefix = "";
       MT.showToast(payload.error || "Ошибка расшифровки", "error");

@@ -9,74 +9,98 @@
   --bg-surface-hover: #18181b;
   --bg-elevated: #121214;
   --bg-input: #070708;
+  --overlay-bg: rgba(5, 5, 5, 0.84);
 
   --border-subtle: rgba(196, 255, 0, 0.22);
   --border-strong: rgba(196, 255, 0, 0.6);
 
   --text-primary: #f5f5f5;
-  --text-secondary: #b4b4bb;
-  --text-muted: #6f7077;
+  --text-secondary: #bcbcc4;
+  --text-muted: #8a8b94;
 
   --accent: #c4ff00;
   --accent-hover: #d8ff4d;
   --accent-soft: rgba(196, 255, 0, 0.15);
   --accent-glow: rgba(196, 255, 0, 0.4);
+  --on-accent: #050505;
 
   --danger: #ff3b30;
   --danger-soft: rgba(255, 59, 48, 0.18);
-  --success: #c4ff00;
-  --success-soft: rgba(196, 255, 0, 0.15);
+  --success: #38e8a2;
+  --success-soft: rgba(56, 232, 162, 0.15);
   --warning: #ff6b00;
+  --warning-soft: rgba(255, 107, 0, 0.16);
 
   --radius-sm: 0px;
   --radius-md: 0px;
   --radius-lg: 0px;
   --radius-pill: 0px;
 
-  --shadow-modal: 8px 8px 0px #c4ff00;
+  --shadow-modal: 8px 8px 0px var(--accent);
   --wave-color: #c4ff00;
   --wave-idle: rgba(255, 255, 255, 0.18);
 }
 
 .app-shell {
   background:
-    radial-gradient(rgba(196, 255, 0, 0.08) 1px, transparent 1px),
+    radial-gradient(rgba(196, 255, 0, 0.11) 1px, transparent 1px),
     #050505;
   background-size: 20px 20px;
 }
 
+.main-area {
+  background: transparent;
+}
+
+.workspace-bar {
+  background: var(--bg-sidebar);
+  border-bottom: 2px solid var(--accent);
+}
+
+.tool-tab {
+  font-family: "Cascadia Code", Consolas, monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.tool-tab.active {
+  background: var(--bg-surface);
+  border-color: var(--accent);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
 .sidebar {
-  border-right: 2px solid #c4ff00;
+  border-right: 2px solid var(--accent);
 }
 
 .btn-primary {
-  background: #c4ff00;
-  color: #050505 !important;
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: #ffffff;
-  color: #050505 !important;
+  color: #050505;
 }
 
 .transcript-surface {
   border: 1px solid rgba(255, 255, 255, 0.22);
-  border-top: 3px solid #c4ff00;
+  border-top: 3px solid var(--accent);
 }
 
 .floating-dock {
   border-radius: 0px;
-  border: 2px solid #c4ff00;
+  border: 2px solid var(--accent);
   background: #080808;
-  box-shadow: 6px 6px 0px rgba(196, 255, 0, 0.25);
+  box-shadow: 6px 6px 0px var(--accent-soft);
 }
 
 .btn-record-main {
   border-radius: 0px;
-  border-color: #c4ff00;
+  border-color: var(--accent);
 }
 
 .rec-core {
@@ -84,18 +108,25 @@
 }
 
 .history-item.active {
-  background: #c4ff00;
-  border-color: #c4ff00;
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .history-item.active .history-item-title,
 .history-item.active .history-item-meta,
-.history-item.active .history-item-icon {
-  color: #050505 !important;
+.history-item.active .history-item-icon,
+.history-item.active .history-delete {
+  color: var(--on-accent) !important;
   font-weight: 700;
 }
 
+.history-item.active .history-delete:hover {
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--on-accent) !important;
+}
+
 .transcript-title-input,
+.project-title-text,
 .sidebar-section-label,
 .meta-pill {
   font-family: "Cascadia Code", Consolas, monospace;
@@ -104,6 +135,6 @@
 }
 
 .meta-pill {
-  border-color: rgba(196, 255, 0, 0.45);
-  color: #c4ff00;
+  border-color: var(--border-strong);
+  color: var(--accent);
 }

@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag (e.g. v1.0.1)"
         required: true
-        default: "v1.0.0"
+        default: "v1.0.1"
 
 permissions:
   contents: write
@@ -21,7 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Determine release tag
+      - name: Determine and validate release tag
         id: meta
         shell: pwsh
         run: |
@@ -30,13 +30,32 @@ jobs:
           } else {
             $tag = "${{ github.ref_name }}"
           }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$') {
+            Write-Error "Invalid release tag format: '$tag'. Expected vX.Y.Z"
+            exit 1
+          }
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Install uv and sync Python 3.12 environment
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Verify Python syntax and run unit tests
+        shell: pwsh
+        run: |
+          uv sync --frozen --python 3.12
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run python -m compileall -q app tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compile native MultiTool.exe launcher
         shell: pwsh
         run: |
           $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /target:winexe /optimize /r:System.Windows.Forms.dll /win32icon:app\assets\icon.ico /out:MultiTool.exe app\assets\launcher.cs
+          & $csc /nologo /codepage:65001 /target:winexe /optimize /r:System.Windows.Forms.dll /win32icon:app\assets\icon.ico /out:MultiTool.exe app\assets\launcher.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item MultiTool.exe
 
@@ -51,9 +70,10 @@ jobs:
           Copy-Item -Path "app", "themes" -Destination $stage -Recurse -Force
 
           Get-ChildItem -Path $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+          Get-ChildItem -Path $stage -Recurse -File -Include "*.pyc", "*.pyo" | Remove-Item -Force
 
           $zipName = "MultiTool-$tag-win64.zip"
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$zipName" -Force
+          Compress-Archive -Path "$stage" -DestinationPath "dist\$zipName" -Force
           echo "zip_path=dist/$zipName" >> $env:GITHUB_OUTPUT
           echo "zip_name=$zipName" >> $env:GITHUB_OUTPUT
 

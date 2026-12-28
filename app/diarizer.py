@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Callable
 
 import numpy as np
@@ -76,8 +77,8 @@ _POVEY_WINDOW = _build_povey_window()
 _MEL_FB_T = _build_kaldi_mel_fb().T
 
 
-def compute_kaldi_fbank(audio_16k: np.ndarray) -> np.ndarray:
-    """Compute 80-dim Kaldi log-mel filterbank features with CMN for WeSpeaker."""
+def compute_kaldi_fbank(audio_16k: np.ndarray, *, apply_cmn: bool = True) -> np.ndarray:
+    """Compute 80-dim Kaldi log-mel filterbank features (with optional CMN for WeSpeaker)."""
     sig = audio_16k.astype(np.float32, copy=False) * 32768.0
     if sig.size < _FRAME_LEN:
         sig = np.pad(sig, (0, _FRAME_LEN - sig.size))
@@ -96,8 +97,8 @@ def compute_kaldi_fbank(audio_16k: np.ndarray) -> np.ndarray:
     mel_e = np.maximum(power @ _MEL_FB_T, np.finfo(np.float32).eps)
     feats = np.log(mel_e).astype(np.float32)
 
-    # Cepstral mean normalization (required by WeSpeaker)
-    feats -= feats.mean(axis=0, keepdims=True)
+    if apply_cmn:
+        feats -= feats.mean(axis=0, keepdims=True)
     return feats
 
 
@@ -144,11 +145,13 @@ def _extract_active_speech(chunk: np.ndarray) -> tuple[np.ndarray, float]:
 
 def _fallback_acoustic_embedding(audio_16k: np.ndarray) -> np.ndarray:
     """Pure-NumPy acoustic speaker descriptor used only if ONNX model cannot be loaded."""
-    feats = compute_kaldi_fbank(audio_16k)
-    mean_f = feats.mean(axis=0)
-    std_f = feats.std(axis=0)
-    if feats.shape[0] > 2:
-        delta = np.diff(feats, axis=0)
+    raw_feats = compute_kaldi_fbank(audio_16k, apply_cmn=False)
+    mean_f = raw_feats.mean(axis=0)
+    # Remove overall loudness offset while preserving spectral tilt across mel bins
+    mean_f = mean_f - float(mean_f.mean())
+    std_f = raw_feats.std(axis=0)
+    if raw_feats.shape[0] > 2:
+        delta = np.diff(raw_feats, axis=0)
         delta_std = delta.std(axis=0)
     else:
         delta_std = np.zeros_like(mean_f)
@@ -185,8 +188,10 @@ def split_segment_by_words(
         w_text = str(getattr(w, "word", "") or "")
         if not w_text.strip():
             continue
-        w_start = float(getattr(w, "start", cur_end) or cur_end)
-        w_end = float(getattr(w, "end", w_start) or w_start)
+        raw_start = getattr(w, "start", None)
+        raw_end = getattr(w, "end", None)
+        w_start = float(raw_start) if raw_start is not None else cur_end
+        w_end = float(raw_end) if raw_end is not None else w_start
 
         if cur_start is not None:
             gap = w_start - cur_end
@@ -215,7 +220,7 @@ def split_segment_by_words(
         if cur_start is None:
             cur_start = w_start
         cur_words.append(w_text)
-        cur_end = max(w_end, cur_start)
+        cur_end = max(cur_end, w_end, cur_start)
 
     if cur_words and cur_start is not None:
         joined = "".join(cur_words).strip()
@@ -254,8 +259,9 @@ def _agglomerative_cosine_cluster(
     centroid_merge_threshold: float = NEURAL_CENTROID_MERGE_THRESHOLD,
     phantom_merge_sim: float = 0.28,
     max_speakers: int = MAX_AUTO_SPEAKERS,
+    cancel_event: threading.Event | None = None,
 ) -> list[int]:
-    """Duration-weighted agglomerative cosine clustering with centroid consolidation."""
+    """Vectorized O(N^2) UPGMA agglomerative cosine clustering with centroid consolidation."""
     n = embeddings.shape[0]
     if n == 0:
         return []
@@ -266,31 +272,48 @@ def _agglomerative_cosine_cluster(
     if target_k == 1:
         return [0] * n
 
-    sim_matrix = embeddings @ embeddings.T
+    # Vectorized Lance-Williams average-linkage update: O(N^2) total instead of O(N^3)
+    sim = (embeddings @ embeddings.T).astype(np.float32, copy=True)
+    np.fill_diagonal(sim, -2.0)
     clusters: list[list[int]] = [[i] for i in range(n)]
+    sizes = np.ones(n, dtype=np.float32)
+    active = np.ones(n, dtype=bool)
+    num_active = n
 
-    while len(clusters) > 1:
-        if target_k > 0 and len(clusters) <= target_k:
+    while num_active > 1:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Расшифровка отменена")
+        if target_k > 0 and num_active <= target_k:
             break
 
-        best_sim = -2.0
-        best_pair = (0, 1)
-        m = len(clusters)
-        for a in range(m):
-            ca = clusters[a]
-            for b in range(a + 1, m):
-                cb = clusters[b]
-                avg_sim = float(sim_matrix[np.ix_(ca, cb)].mean())
-                if avg_sim > best_sim:
-                    best_sim = avg_sim
-                    best_pair = (a, b)
+        flat_idx = int(np.argmax(sim))
+        a, b = divmod(flat_idx, n)
+        best_sim = float(sim[a, b])
 
-        if target_k == 0 and best_sim < sim_threshold and len(clusters) <= max_speakers:
+        if target_k == 0 and best_sim < sim_threshold and num_active <= max_speakers:
             break
 
-        a, b = best_pair
+        if a > b:
+            a, b = b, a
+
+        na = float(sizes[a])
+        nb = float(sizes[b])
+        new_row = (na * sim[a] + nb * sim[b]) / (na + nb)
+        new_row[~active] = -2.0
+        new_row[a] = -2.0
+        new_row[b] = -2.0
+        sim[a, :] = new_row
+        sim[:, a] = new_row
+        sim[b, :] = -2.0
+        sim[:, b] = -2.0
+
         clusters[a].extend(clusters[b])
-        clusters.pop(b)
+        clusters[b] = []
+        sizes[a] = na + nb
+        active[b] = False
+        num_active -= 1
+
+    clusters = [c for c in clusters if c]
 
     # In auto mode, merge clusters whose duration-weighted centroids represent the same speaker
     if target_k == 0 and len(clusters) > 1:
@@ -359,7 +382,7 @@ class SpeakerDiarizer:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._session: Any = None
-        self._use_fallback = False
+        self._fallback_until: float = 0.0
 
     def _ensure_session(
         self, on_status: Callable[[str], None] | None = None
@@ -367,7 +390,7 @@ class SpeakerDiarizer:
         with self._lock:
             if self._session is not None:
                 return self._session
-            if self._use_fallback:
+            if time.monotonic() < self._fallback_until:
                 return None
 
             try:
@@ -388,8 +411,10 @@ class SpeakerDiarizer:
                 )
                 return self._session
             except Exception:
-                # Offline before first download or runtime error -> graceful acoustic fallback
-                self._use_fallback = True
+                # Temporary cooldown (5 min) before retrying download instead of permanent disable
+                self._fallback_until = time.monotonic() + 300.0
+                if on_status:
+                    on_status("Нейросеть голосов недоступна, использую локальный анализ...")
                 return None
 
     def _embed_window(self, audio_win: np.ndarray, session: Any | None) -> np.ndarray:
@@ -428,6 +453,7 @@ class SpeakerDiarizer:
         num_speakers: int = 0,
         sensitivity: int = 50,
         on_status: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, str]]:
         """Assign speaker IDs ('speaker_1', 'speaker_2', ...) to segments.
 
@@ -443,6 +469,8 @@ class SpeakerDiarizer:
             return updated, {"speaker_1": "Человек 1"}
 
         session = self._ensure_session(on_status=on_status)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Расшифровка отменена")
         if on_status:
             on_status("Определение собеседников...")
 
@@ -459,6 +487,8 @@ class SpeakerDiarizer:
         short_indices: list[int] = []
 
         for idx, seg in enumerate(segments):
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Расшифровка отменена")
             s0 = max(0, int(round(float(seg.get("start", 0.0)) * SAMPLE_RATE)))
             s1 = min(total_samples, int(round(float(seg.get("end", 0.0)) * SAMPLE_RATE)))
             if s1 <= s0:
@@ -477,13 +507,18 @@ class SpeakerDiarizer:
             else:
                 short_indices.append(idx)
 
-        # Prefer >= 1.2s anchors to avoid noisy short-clip false splits
-        if len(long_indices) >= 2:
+        # Prefer >= 1.2s anchors, but ensure enough anchors when a fixed speaker count is requested
+        min_anchors = max(2, int(num_speakers or 0))
+        if len(long_indices) >= min_anchors:
             anchor_indices = long_indices
             assign_indices = medium_indices + short_indices
-        elif long_indices or medium_indices:
-            anchor_indices = long_indices + medium_indices
-            assign_indices = short_indices
+        elif len(long_indices) + len(medium_indices) >= min_anchors or (long_indices or medium_indices):
+            if len(long_indices) + len(medium_indices) >= min_anchors:
+                anchor_indices = long_indices + medium_indices
+                assign_indices = short_indices
+            else:
+                anchor_indices = long_indices + medium_indices + short_indices
+                assign_indices = []
         else:
             anchor_indices = list(short_indices)
             assign_indices = []
@@ -501,6 +536,7 @@ class SpeakerDiarizer:
                 sim_threshold=sim_threshold,
                 centroid_merge_threshold=centroid_merge_threshold,
                 phantom_merge_sim=phantom_merge_sim,
+                cancel_event=cancel_event,
             )
             cluster_members: dict[int, list[int]] = {}
             for seg_i, cid in zip(anchor_indices, cluster_ids):
@@ -512,14 +548,14 @@ class SpeakerDiarizer:
                 ws = np.array([seg_active_durs[i] for i in idxs], dtype=np.float32)
                 centroids[cid] = _weighted_centroid(vecs, ws)
 
-            # Assign shorter segments to best-matching cluster centroid
+            # Assign shorter segments using sensitivity-aware threshold
             for idx in assign_indices:
                 emb = seg_embs[idx]
                 if emb is None or not centroids:
                     continue
                 best_cid = max(centroids, key=lambda c: float(emb @ centroids[c]))
                 best_sim = float(emb @ centroids[best_cid])
-                if best_sim >= 0.28:
+                if best_sim >= phantom_merge_sim:
                     raw_labels[idx] = best_cid
 
         # Fill any unassigned (tiny) segments from temporally nearest assigned neighbor

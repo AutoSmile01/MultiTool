@@ -52,7 +52,7 @@ def _inspect_scene(scene: bpy.types.Scene, active_name: str) -> dict:
         use_denoising = bool(getattr(cycles, "use_denoising", True))
         denoiser = str(getattr(cycles, "denoiser", "OPENIMAGEDENOISE"))
         cycles_device = str(getattr(cycles, "device", "GPU"))
-    elif eevee is not None:
+    elif render.engine in ("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT") and eevee is not None:
         samples = int(getattr(eevee, "taa_render_samples", 64))
         if cycles is not None:
             use_adaptive = bool(getattr(cycles, "use_adaptive_sampling", True))
