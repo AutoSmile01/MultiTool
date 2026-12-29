@@ -1,7 +1,7 @@
 [project]
 name = "multitool"
 version = "1.0.0"
-description = "Windows desktop toolkit: Blender Render Queue, Local Voice Transcriber, Lookdev Viewer, Media Converter, and Telegram Remote/Mini App"
+description = "Windows desktop toolkit: Blender Render Queue, Local Voice Transcriber, Lookdev Viewer, Media Converter, AI Upscaler, and Telegram Remote Bot"
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "faster-whisper>=1.1.0",

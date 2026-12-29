@@ -150,9 +150,9 @@ class SingleInstanceGuard:
                 pass
 
 
-def build_autostart_command(*, minimized: bool = True) -> str:
+def build_autostart_command(*, minimized: bool = False) -> str:
     exe_path = BASE_DIR / "MultiTool.exe"
-    extra = " --minimized" if minimized else ""
+    extra = " --autostart --minimized" if minimized else " --autostart"
     if exe_path.is_file():
         return f'"{exe_path}"{extra}'
     pythonw = BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"
@@ -162,26 +162,59 @@ def build_autostart_command(*, minimized: bool = True) -> str:
     raise FileNotFoundError("Не найден MultiTool.exe или локальное окружение .venv")
 
 
-def is_autostart_enabled() -> bool:
-    if os.name != "nt":
+def _autostart_command_matches_base_dir(val_str: str, base_dir: Path | None = None) -> bool:
+    """Verify a Windows Run registry command targets this exact MultiTool directory."""
+    raw = str(val_str or "").strip()
+    if not raw:
         return False
+    target_root = (base_dir or BASE_DIR).resolve()
+    import re as _re
+
+    candidates: list[str] = []
+    # Extract all quoted tokens and the first unquoted token (handles both `"C:\...\MultiTool.exe" --minimized`
+    # and `cmd.exe /c cd /d "C:\..." && start "" "C:\...\.venv\Scripts\pythonw.exe" ...`)
+    for m in _re.finditer(r'"([^"]+)"', raw):
+        tok = m.group(1).strip()
+        if tok:
+            candidates.append(tok)
+    if not candidates:
+        first_tok = raw.split()[0].strip()
+        if first_tok:
+            candidates.append(first_tok)
+
+    for tok in candidates:
+        if is_unc_path(tok):
+            continue
+        try:
+            p = Path(tok).resolve()
+        except OSError:
+            continue
+        if p == target_root or target_root in p.parents:
+            return True
+    return False
+
+
+def get_autostart_command() -> str:
+    if os.name != "nt":
+        return ""
     try:
         import winreg
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_PATH, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, AUTOSTART_VALUE_NAME)
-            val_str = str(val or "").strip()
-            if not val_str:
-                return False
-            # Ensure the registry entry points to this copy of MultiTool
-            return str(BASE_DIR).lower() in val_str.lower()
-    except FileNotFoundError:
-        return False
+            return str(val or "").strip()
     except Exception:
+        return ""
+
+
+def is_autostart_enabled() -> bool:
+    if os.name != "nt":
         return False
+    val = get_autostart_command()
+    return _autostart_command_matches_base_dir(val) if val else False
 
 
-def set_autostart(enabled: bool, *, minimized: bool = True) -> dict[str, Any]:
+def set_autostart(enabled: bool, *, minimized: bool = False) -> dict[str, Any]:
     if os.name != "nt":
         return {"ok": False, "error": "Автозагрузка поддерживается только на Windows"}
     try:
@@ -210,10 +243,32 @@ def _oem_encoding() -> str:
 def schedule_pc_shutdown(delay_sec: int = 30) -> dict[str, Any]:
     if os.name != "nt":
         return {"ok": False, "error": "Поддерживается только на Windows"}
-    delay = max(5, min(3600, int(delay_sec)))
+    delay = max(5, min(86400, int(delay_sec)))
     try:
         proc = subprocess.run(
             ["shutdown", "/s", "/t", str(delay), "/c", "MultiTool: выключение ПК"],
+            capture_output=True,
+            text=True,
+            encoding=_oem_encoding(),
+            errors="replace",
+            creationflags=no_window_flags(),
+            timeout=10,
+        )
+        if proc.returncode == 0:
+            return {"ok": True, "delay_sec": delay}
+        msg = (proc.stderr or proc.stdout or f"Код {proc.returncode}").strip()
+        return {"ok": False, "error": msg}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def schedule_pc_restart(delay_sec: int = 30) -> dict[str, Any]:
+    if os.name != "nt":
+        return {"ok": False, "error": "Поддерживается только на Windows"}
+    delay = max(5, min(86400, int(delay_sec)))
+    try:
+        proc = subprocess.run(
+            ["shutdown", "/r", "/t", str(delay), "/c", "MultiTool: перезагрузка ПК"],
             capture_output=True,
             text=True,
             encoding=_oem_encoding(),
@@ -406,14 +461,15 @@ def list_directory_blend_entries(
     allowed_root: str = "",
 ) -> dict[str, Any]:
     """Return sorted subdirectories and .blend files inside directory."""
-    try:
-        target = Path(directory).resolve()
-    except Exception:
-        return {"ok": False, "error": "Некорректный путь к папке", "entries": []}
+    raw_dir = str(directory or "").strip()
+    if is_unc_path(raw_dir):
+        return {"ok": False, "error": "Сетевые UNC-пути запрещены", "entries": []}
 
     root_guard: Path | None = None
     allowed_str = str(allowed_root or "").strip()
     if allowed_str:
+        if is_unc_path(allowed_str):
+            return {"ok": False, "error": "Сетевые UNC-пути запрещены", "entries": []}
         try:
             cand = Path(allowed_str).resolve()
         except Exception:
@@ -421,8 +477,14 @@ def list_directory_blend_entries(
         if not cand.is_dir():
             return {"ok": False, "error": "Выбранная папка проектов не найдена на ПК", "entries": []}
         root_guard = cand
-        if not is_path_within_root(target, root_guard):
-            return {"ok": False, "error": "Доступ ограничен выбранной папкой проектов", "entries": []}
+
+    try:
+        target = Path(raw_dir).resolve()
+    except Exception:
+        return {"ok": False, "error": "Некорректный путь к папке", "entries": []}
+
+    if root_guard is not None and not is_path_within_root(target, root_guard):
+        return {"ok": False, "error": "Доступ ограничен выбранной папкой проектов", "entries": []}
 
     if not target.exists() or not target.is_dir():
         return {"ok": False, "error": f"Папка не найдена: {target.name or directory}", "entries": []}

@@ -76,7 +76,98 @@
           <span id="tab-dot-upscaler" class="tool-tab-dot hidden"></span>
         </button>
       </nav>
+
+      <div class="workspace-bar-actions">
+        <button id="btn-power-menu" type="button" class="power-bar-btn" title="Питание ПК: выключение, перезагрузка, сон по таймеру" aria-haspopup="true" aria-expanded="false" aria-controls="power-popover">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+            <line x1="12" y1="2" x2="12" y2="12" />
+          </svg>
+          <span id="power-bar-countdown" class="power-bar-countdown hidden"></span>
+        </button>
+      </div>
     </header>
+
+    <!-- Global PC Power Timer Popover (accessible from any tool) -->
+    <div id="power-popover" class="power-popover hidden" role="dialog" aria-label="Таймер питания ПК">
+      <div class="power-popover-head">
+        <div class="power-popover-title">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+            <line x1="12" y1="2" x2="12" y2="12" />
+          </svg>
+          <span>Питание ПК</span>
+        </div>
+        <button id="btn-close-power-popover" type="button" class="btn-icon btn-icon-xs" title="Закрыть (Esc)" aria-label="Закрыть меню питания">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="power-active-box" class="power-active-box hidden">
+        <div class="power-active-info">
+          <span id="power-active-kind" class="power-active-kind">Выключение ПК</span>
+          <span id="power-active-countdown" class="power-active-countdown">00:00</span>
+        </div>
+        <button id="btn-power-cancel" type="button" class="btn btn-danger btn-sm btn-full">Отменить таймер</button>
+      </div>
+
+      <div class="power-section-label">Действие</div>
+      <div id="power-action-group" class="power-action-group" role="radiogroup" aria-label="Действие питания ПК">
+        <button type="button" class="power-action-btn active" data-power-action="shutdown" role="radio" aria-checked="true">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+            <line x1="12" y1="2" x2="12" y2="12" />
+          </svg>
+          <span>Выключить</span>
+        </button>
+        <button type="button" class="power-action-btn" data-power-action="restart" role="radio" aria-checked="false">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
+          <span>Перезагрузить</span>
+        </button>
+        <button type="button" class="power-action-btn" data-power-action="sleep" role="radio" aria-checked="false">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <span>Сон</span>
+        </button>
+      </div>
+
+      <div class="power-section-label">Через сколько</div>
+      <div id="power-presets" class="power-presets">
+        <button type="button" class="chip power-preset-chip" data-minutes="0">Сейчас</button>
+        <button type="button" class="chip power-preset-chip" data-minutes="5">5 мин</button>
+        <button type="button" class="chip power-preset-chip" data-minutes="15">15 мин</button>
+        <button type="button" class="chip power-preset-chip active" data-minutes="30">30 мин</button>
+        <button type="button" class="chip power-preset-chip" data-minutes="60">1 ч</button>
+        <button type="button" class="chip power-preset-chip" data-minutes="120">2 ч</button>
+        <button type="button" class="chip power-preset-chip" data-minutes="180">3 ч</button>
+      </div>
+
+      <div class="power-custom-row">
+        <span class="setting-desc">Своё время</span>
+        <div class="power-custom-inputs">
+          <label class="power-time-field">
+            <input id="input-power-hours" class="num-mini power-num-input" type="number" min="0" max="24" value="0" aria-label="Часы" />
+            <span>ч</span>
+          </label>
+          <span class="power-time-sep">:</span>
+          <label class="power-time-field">
+            <input id="input-power-minutes" class="num-mini power-num-input" type="number" min="0" max="59" value="30" aria-label="Минуты" />
+            <span>мин</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="power-eta-hint" class="power-eta-hint"></div>
+
+      <button id="btn-power-apply" type="button" class="btn btn-primary btn-sm btn-full">Запустить таймер</button>
+    </div>
 
     <div id="app-body" class="app-body">
       <!-- Unified Left Sidebar -->
@@ -104,7 +195,10 @@
 
           <div class="sidebar-section-label">
             <span>Недавние проекты</span>
-            <span id="projects-count" class="badge-muted">0</span>
+            <div class="sidebar-section-actions">
+              <button id="btn-clear-projects" type="button" class="sidebar-clear-btn hidden" title="Очистить список недавних проектов">Очистить</button>
+              <span id="projects-count" class="badge-muted">0</span>
+            </div>
           </div>
 
           <div id="projects-list" class="history-list">
@@ -134,7 +228,10 @@
 
           <div class="sidebar-section-label">
             <span>История</span>
-            <span id="history-count" class="badge-muted">0</span>
+            <div class="sidebar-section-actions">
+              <button id="btn-clear-history" type="button" class="sidebar-clear-btn hidden" title="Очистить всю историю расшифровок">Очистить</button>
+              <span id="history-count" class="badge-muted">0</span>
+            </div>
           </div>
 
           <div id="history-list" class="history-list"></div>
@@ -178,20 +275,26 @@
                 <span>Выбрать 2 кадра (A и B)</span>
               </button>
 
-              <button id="btn-ab-swap" type="button" class="btn btn-secondary btn-full btn-sm">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="17 1 21 5 17 9" />
-                  <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-                  <polyline points="7 23 3 19 7 15" />
-                  <path d="M21 13v2a4 4 0 0 1-4 4H3" />
-                </svg>
-                <span>Поменять A и B</span>
-              </button>
+              <div class="sidebar-action-row">
+                <button id="btn-ab-swap" type="button" class="btn btn-secondary btn-sm" title="Поменять слоты A и B местами (S)">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="17 1 21 5 17 9" />
+                    <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                    <polyline points="7 23 3 19 7 15" />
+                    <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+                  </svg>
+                  <span>Поменять</span>
+                </button>
+                <button id="btn-ab-clear-all" type="button" class="btn btn-ghost btn-sm" title="Очистить оба слота A и B" disabled>Очистить</button>
+              </div>
             </div>
 
             <div class="sidebar-section-label">
               <span>Недавние кадры</span>
-              <span id="viewer-recent-count" class="badge-muted">0</span>
+              <div class="sidebar-section-actions">
+                <button id="btn-viewer-clear-recent" type="button" class="sidebar-clear-btn hidden" title="Очистить историю недавних кадров">Очистить</button>
+                <span id="viewer-recent-count" class="badge-muted">0</span>
+              </div>
             </div>
             <div id="viewer-recent-list" class="history-list">
               <div class="history-empty">Загрузи изображения в слоты A и B</div>
@@ -221,6 +324,7 @@
               <div class="viewer-seq-btns">
                 <button id="btn-fb-to-converter-side" type="button" class="btn btn-primary btn-sm btn-full">Собрать в видео</button>
                 <button id="btn-fb-open-folder-side" type="button" class="btn btn-secondary btn-sm btn-full">Открыть папку</button>
+                <button id="btn-fb-clear" type="button" class="btn btn-ghost btn-sm btn-full">Очистить секвенцию</button>
               </div>
             </div>
 
@@ -292,7 +396,7 @@
           </div>
 
           <div class="sidebar-section-label">
-            <span>Модели AI (ONNX)</span>
+            <span>Модели AI</span>
           </div>
           <div id="upscaler-models-list" class="up-models-list"></div>
 
@@ -300,7 +404,10 @@
 
           <div class="sidebar-section-label">
             <span>Очередь</span>
-            <span id="upscaler-queue-count" class="badge-muted">0</span>
+            <div class="sidebar-section-actions">
+              <button id="btn-up-clear-queue-inline" type="button" class="sidebar-clear-btn hidden" title="Очистить очередь обработки">Очистить</button>
+              <span id="upscaler-queue-count" class="badge-muted">0</span>
+            </div>
           </div>
           <div id="upscaler-queue-list" class="history-list">
             <div class="history-empty">Перетащи изображения или папку с текстурами/рендерами</div>
@@ -356,6 +463,7 @@
                     <option value="sound">После: Звук</option>
                     <option value="open_folder">После: Папка</option>
                     <option value="sleep">После: Сон ПК</option>
+                    <option value="restart">После: Перезагр.</option>
                     <option value="shutdown">После: Выкл ПК</option>
                   </select>
                 </label>
@@ -1256,6 +1364,7 @@
                       <div class="inline-actions">
                         <button id="btn-conv-vid-pick-seq" type="button" class="btn btn-secondary btn-sm">Папка секвенции</button>
                         <button id="btn-conv-vid-pick-file" type="button" class="btn btn-secondary btn-sm">Видеофайл</button>
+                        <button id="btn-conv-clear-video" type="button" class="btn btn-ghost btn-sm hidden">Очистить</button>
                       </div>
                     </div>
                     <div id="conv-video-source-box" class="conv-source-box">
@@ -1667,10 +1776,9 @@
                 <div id="up-selected-sub" class="project-path-sub">Добавь 1 или несколько изображений для локального AI-апскейла 2x / 4x</div>
               </div>
               <div class="header-actions">
-                <span id="up-pill-model" class="meta-pill">RealESRGAN x4plus</span>
+                <span id="up-pill-model" class="meta-pill">Kandinsky ImageSR 2.0</span>
                 <span id="up-pill-face" class="meta-pill meta-pill-off hidden">Лица: выкл</span>
                 <span id="up-pill-hw" class="meta-pill">GPU</span>
-                <button id="btn-up-open-ab" type="button" class="btn btn-secondary btn-sm hidden">Открыть в A/B</button>
                 <button id="btn-up-to-conv" type="button" class="btn btn-ghost btn-sm hidden">В Конвертер</button>
               </div>
             </header>
@@ -1689,11 +1797,12 @@
               <section class="panel-card transcript-surface up-preview-card">
                 <div class="up-preview-bar">
                   <div class="segmented" role="group" aria-label="Режим предпросмотра">
-                    <button id="btn-up-prev-orig" type="button" class="seg-btn active">Исходник</button>
-                    <button id="btn-up-prev-out" type="button" class="seg-btn" disabled>Результат</button>
-                    <button id="btn-up-prev-wipe" type="button" class="seg-btn" disabled>Шторка</button>
+                    <button id="btn-up-prev-orig" type="button" class="seg-btn active" aria-pressed="true">Исходник</button>
+                    <button id="btn-up-prev-out" type="button" class="seg-btn" aria-pressed="false" disabled>Результат</button>
+                    <button id="btn-up-prev-wipe" type="button" class="seg-btn" aria-pressed="false" disabled>Шторка</button>
                   </div>
                   <div class="up-preview-actions">
+                    <span id="up-preview-meta" class="up-preview-meta-pill hidden"></span>
                     <button id="btn-up-download-current" type="button" class="btn btn-primary btn-xs hidden">
                       <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -1703,23 +1812,26 @@
                       <span id="btn-up-download-current-label">Скачать</span>
                     </button>
                     <button id="btn-up-stage-ab" type="button" class="btn btn-secondary btn-xs hidden">
-                      Открыть в A/B Просмотре (до 800%)
+                      Сравнить в A/B (до 800%)
                     </button>
                   </div>
                 </div>
 
                 <div id="up-hdr-warning" class="up-hdr-warning hidden">
-                  Входной файл HDR/EXR: при апскейле применяется tone mapping Reinhard, результат сохраняется в SDR (PNG/TIFF/WebP).
+                  Входной файл HDR/EXR: применяется tone mapping Reinhard, результат сохраняется в SDR (PNG/TIFF/WebP).
                 </div>
 
                 <div class="up-preview-box">
-                  <div id="up-preview-empty" class="conv-preview-empty">
-                    Перетащи изображения или папку с текстурами/рендерами, чтобы начать локальный AI-апскейл
+                  <div id="up-preview-empty" class="conv-preview-empty up-preview-empty-wrap">
+                    <span id="up-preview-empty-text">Перетащи изображения или папку с текстурами и рендерами, чтобы начать локальный AI-апскейл</span>
+                    <button id="btn-up-empty-pick" type="button" class="btn btn-secondary btn-sm">Выбрать изображения</button>
                   </div>
                   <div id="up-preview-stage" class="up-preview-stage hidden">
                     <img id="up-preview-img-before" class="up-preview-img" alt="Исходник" />
-                    <img id="up-preview-img-after" class="up-preview-img hidden" alt="Результат апскейла" />
-                    <div id="up-wipe-handle" class="up-wipe-handle hidden" title="Потяни шторку влево или вправо">
+                    <img id="up-preview-img-after" class="up-preview-img hidden" alt="Результат обработки" />
+                    <span id="up-wipe-label-before" class="up-wipe-label up-wipe-label-before hidden">Исходник</span>
+                    <span id="up-wipe-label-after" class="up-wipe-label up-wipe-label-after hidden">Результат</span>
+                    <div id="up-wipe-handle" class="up-wipe-handle hidden" role="slider" tabindex="0" aria-label="Позиция шторки сравнения" aria-valuemin="2" aria-valuemax="98" aria-valuenow="50" title="Потяни шторку или кликни по кадру (двойной клик - 50%)">
                       <span class="up-wipe-knob">↔</span>
                     </div>
                   </div>
@@ -1727,109 +1839,111 @@
                 <div id="up-preview-resizer" class="panel-resizer panel-resizer-y" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту предпросмотра" aria-valuemin="200" aria-valuemax="680" aria-valuenow="340" tabindex="0" title="Потяни, чтобы изменить высоту предпросмотра (двойной клик - сброс)"></div>
               </section>
 
-              <!-- Face Restoration Card (CodeFormer / GFPGAN v1.4) -->
-              <section class="panel-card transcript-surface up-face-card">
-                <div class="panel-head">
-                  <h3>Восстановление лиц (для фото с людьми)</h3>
-                  <span id="up-face-active-badge" class="badge-muted">Выкл</span>
-                </div>
-                <div id="up-face-models-grid" class="up-face-grid"></div>
-                <div id="up-face-combo-warning" class="up-hdr-warning up-combo-warn hidden">
-                  <span>Для фото с людьми лучше выбрать <strong>RealESRGAN x4plus</strong> или <strong>4x NMKD-Siax</strong>: текущая модель даёт рваные контуры на волосах и фоне.</span>
-                  <button id="btn-up-switch-photo-model" type="button" class="btn btn-secondary btn-xs">Выбрать RealESRGAN x4plus</button>
-                </div>
-                <div id="up-face-controls" class="quality-grid hidden">
-                  <div class="q-item">
-                    <div class="q-label-row">
-                      <label for="range-up-face-strength">Сила восстановления лиц</label>
-                      <span id="val-up-face-strength" class="q-val">85%</span>
-                    </div>
-                    <input id="range-up-face-strength" type="range" min="10" max="100" step="5" value="85" />
-                    <span class="setting-desc">Насколько сильно смешивать восстановленное лицо с апскейлом</span>
+              <!-- Quick Presets & Main Controls Card -->
+              <section class="panel-card transcript-surface up-quick-card">
+                <div class="panel-head up-mode-head">
+                  <div id="up-work-mode-segmented" class="segmented" role="group" aria-label="Режим инструмента">
+                    <button type="button" class="seg-btn active" data-up-work-mode="upscale" aria-pressed="true">Апскейл</button>
+                    <button type="button" class="seg-btn" data-up-work-mode="filter" aria-pressed="false">ИИ-Фильтр (Фото / 3D)</button>
                   </div>
-                  <div id="up-face-fidelity-wrap" class="q-item">
-                    <div class="q-label-row">
-                      <label for="range-up-face-fidelity">Верность оригиналу (CodeFormer)</label>
-                      <span id="val-up-face-fidelity" class="q-val">0.55</span>
-                    </div>
-                    <input id="range-up-face-fidelity" type="range" min="0" max="1" step="0.05" value="0.55" />
-                    <span class="setting-desc">Меньше (0.2-0.4) = чище на сильном мыле · Больше (0.7-0.9) = ближе к исходным чертам</span>
-                  </div>
+                  <span id="up-preset-badge" class="badge-muted">Оптимальный</span>
                 </div>
-              </section>
 
-              <!-- Output Parameters Card -->
-              <section class="panel-card transcript-surface">
-                <div class="panel-head">
-                  <h3>Параметры вывода</h3>
+                <!-- Inline Model Download Callout (visible when active model is not downloaded) -->
+                <div id="up-model-callout" class="up-model-callout hidden">
+                  <div class="up-model-callout-info">
+                    <span id="up-model-callout-title" class="up-model-callout-title">Модель не скачана</span>
+                    <span id="up-model-callout-desc" class="up-model-callout-desc">Скачай веса модели, чтобы запустить обработку</span>
+                    <div id="up-model-callout-prog" class="up-model-prog hidden">
+                      <div id="up-model-callout-prog-fill" class="up-model-prog-fill" style="width: 0%"></div>
+                    </div>
+                  </div>
+                  <div class="up-model-callout-actions">
+                    <button id="btn-up-callout-download" type="button" class="btn btn-primary btn-xs">Скачать модель</button>
+                    <button id="btn-up-callout-cancel" type="button" class="btn btn-ghost btn-xs btn-danger-text hidden">Отменить</button>
+                  </div>
                 </div>
-                <div class="quality-grid">
+
+                <!-- Upscale Mode Controls -->
+                <div id="up-mode-upscale-wrap" class="up-quick-grid">
                   <div class="q-item">
                     <div class="q-label-row">
-                      <label for="select-up-scale-mode">Итоговый масштаб</label>
+                      <span>Качество и скорость</span>
                     </div>
-                    <select id="select-up-scale-mode" class="select-input select-compact">
-                      <option value="4x">4x (максимум деталей)</option>
-                      <option value="2x">2x (компактно)</option>
-                      <option value="exact">Точный размер (длинная сторона)</option>
+                    <div id="up-preset-segmented" class="segmented up-seg-full" role="group" aria-label="Пресет качества">
+                      <button type="button" class="seg-btn" data-up-preset="fast">Быстрый</button>
+                      <button type="button" class="seg-btn active" data-up-preset="balanced">Оптимальный</button>
+                      <button type="button" class="seg-btn" data-up-preset="high">Максимум</button>
+                    </div>
+                    <span id="up-preset-summary" class="setting-desc">Лучший баланс скорости и качества: тайлы 1024, перекрытие 256 px, креативность 4</span>
+                  </div>
+
+                  <div class="q-item">
+                    <div class="q-label-row">
+                      <span>Масштаб</span>
+                    </div>
+                    <div id="up-scale-segmented" class="segmented up-seg-full" role="group" aria-label="Масштаб апскейла">
+                      <button id="btn-up-scale-1x" type="button" class="seg-btn" data-up-scale="1x">1x</button>
+                      <button type="button" class="seg-btn" data-up-scale="2x">2x</button>
+                      <button type="button" class="seg-btn active" data-up-scale="4x">4x</button>
+                      <button type="button" class="seg-btn" data-up-scale="exact">Размер</button>
+                    </div>
+                    <select id="select-up-scale-mode" class="hidden" aria-hidden="true">
+                      <option value="1x">1x</option>
+                      <option value="2x">2x</option>
+                      <option value="4x" selected>4x</option>
+                      <option value="exact">exact</option>
                     </select>
-                  </div>
-
-                  <div id="up-exact-side-wrap" class="q-item hidden">
-                    <div class="q-label-row">
-                      <label for="num-up-exact-side">Целевая сторона (px)</label>
+                    <div id="up-exact-side-wrap" class="up-exact-inline hidden">
+                      <label for="num-up-exact-side" class="setting-desc">Длинная сторона (px):</label>
+                      <input id="num-up-exact-side" class="text-input up-exact-input" type="number" min="64" max="16384" step="64" value="2048" />
                     </div>
-                    <input id="num-up-exact-side" class="text-input" type="number" min="64" max="16384" step="64" value="2048" />
                   </div>
+                </div>
 
+                <!-- AI Filter Mode Controls (Neural Render SDXL only) -->
+                <div id="up-mode-filter-wrap" class="up-quick-grid hidden">
                   <div class="q-item">
                     <div class="q-label-row">
-                      <label for="select-up-format">Формат сохранения</label>
+                      <span>Сила фильтра</span>
                     </div>
-                    <select id="select-up-format" class="select-input select-compact">
-                      <option value="source">Как исходник</option>
-                      <option value="PNG">PNG (без потерь)</option>
-                      <option value="WEBP">WebP</option>
-                      <option value="JPEG">JPEG</option>
-                      <option value="TIFF">TIFF</option>
-                    </select>
+                    <div id="up-filter-preset-segmented" class="segmented up-seg-full" role="group" aria-label="Сила ИИ-фильтра">
+                      <button type="button" class="seg-btn" data-up-fpreset="subtle">Деликатный</button>
+                      <button type="button" class="seg-btn active" data-up-fpreset="balanced">Оптимальный</button>
+                      <button type="button" class="seg-btn" data-up-fpreset="strong">Сильный</button>
+                    </div>
+                    <span id="up-filter-summary" class="setting-desc">Neural Render SDXL: заметно богаче материалы и свет при сохранении 3D-геометрии</span>
                   </div>
 
-                  <div id="up-quality-wrap" class="q-item">
+                  <div id="up-filter-style-wrap" class="q-item">
                     <div class="q-label-row">
-                      <label for="range-up-quality">Качество (WebP / JPEG)</label>
-                      <span id="val-up-quality" class="q-val">92%</span>
+                      <span>Стиль рендера</span>
                     </div>
-                    <input id="range-up-quality" type="range" min="10" max="100" step="2" value="92" />
+                    <div id="up-filter-style-segmented" class="segmented up-seg-full" role="group" aria-label="Стиль ИИ-фильтра">
+                      <button type="button" class="seg-btn active" data-up-fstyle="photoreal">Фотореализм / 3D</button>
+                      <button type="button" class="seg-btn" data-up-fstyle="cinematic">Кино / Релайт</button>
+                      <button type="button" class="seg-btn" data-up-fstyle="clean_photo">Чистое фото</button>
+                    </div>
+                    <span class="setting-desc">RealVisXL + ControlNet Tile: улучшает материалы, отражения, микрогеометрию и свет</span>
                   </div>
+                </div>
 
-                  <div class="q-item">
-                    <label class="checkbox-row">
-                      <input id="toggle-up-seamless" type="checkbox" />
-                      <span>Бесшовный режим (3D-текстуры PBR)</span>
-                    </label>
-                    <span class="setting-desc">Циклический паддинг краёв (wrap) убирает видимые швы при тайлинге</span>
-                  </div>
-
-                  <div class="q-item">
-                    <label class="checkbox-row">
-                      <input id="toggle-up-alpha" type="checkbox" checked />
-                      <span>Сохранять альфа-канал (прозрачность)</span>
-                    </label>
-                    <span class="setting-desc">Чистит ореол на прозрачных границах и сохраняет маску PNG/WebP</span>
-                  </div>
-
-                  <div class="q-item conv-item-wide">
+                <!-- Shared Output Destination -->
+                <div class="up-quick-grid">
+                  <div class="q-item up-item-wide">
                     <div class="q-label-row">
                       <label for="select-up-out-mode">Куда сохранять</label>
                     </div>
                     <div class="conv-output-row">
                       <select id="select-up-out-mode" class="select-input select-compact">
-                        <option value="same_dir">Сразу в ту же папку (с суффиксом)</option>
-                        <option value="custom_dir">Сразу в выбранную папку</option>
-                        <option value="manual">Скачивание по кнопке (сначала предпросмотр)</option>
+                        <option value="same_dir">В ту же папку (с суффиксом)</option>
+                        <option value="custom_dir">В выбранную папку</option>
+                        <option value="manual">По кнопке «Скачать» (сначала предпросмотр)</option>
                       </select>
-                      <input id="input-up-suffix" class="text-input conv-suffix-input" type="text" value="_4x" placeholder="_4x" title="Суффикс имени файла" />
+                      <label id="up-suffix-wrap" class="up-suffix-wrap" title="Суффикс, который добавляется к имени итогового файла">
+                        <span class="setting-desc">Суффикс</span>
+                        <input id="input-up-suffix" class="text-input conv-suffix-input" type="text" value="_4x" placeholder="_4x" aria-label="Суффикс имени файла" />
+                      </label>
                       <div id="up-custom-dir-wrap" class="conv-dir-picker hidden">
                         <input id="input-up-out-dir" class="text-input" type="text" readonly placeholder="Выбери папку вывода..." />
                         <button id="btn-up-pick-out-dir" type="button" class="btn btn-secondary btn-sm">Папка</button>
@@ -1840,47 +1954,186 @@
                 </div>
               </section>
 
-              <!-- Collapsible Performance Card -->
+              <!-- Collapsible Advanced Settings Card -->
               <section id="up-perf-panel" class="panel-card transcript-surface up-perf-panel collapsed">
                 <div class="panel-head">
                   <button id="btn-up-perf-toggle" type="button" class="panel-collapse-btn" aria-expanded="false">
                     <svg class="icon panel-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <polyline points="6 9 12 15 18 9" />
                     </svg>
-                    <span>Производительность и тайлинг (VRAM)</span>
+                    <span id="up-perf-toggle-label">Тонкие настройки (формат, креативность, тайлы, лица)</span>
                   </button>
                 </div>
-                <div class="up-perf-body quality-grid">
-                  <div class="q-item">
-                    <div class="q-label-row">
-                      <label for="select-up-tile-size">Размер тайла</label>
+                <div class="up-perf-body">
+                  <div class="quality-grid">
+                    <div id="up-neural-prompt-wrap" class="q-item up-item-full hidden">
+                      <div class="q-label-row">
+                        <label for="input-up-filter-prompt">Пожелание к кадру (опционально, EN/RU)</label>
+                      </div>
+                      <input id="input-up-filter-prompt" class="text-input" type="text" placeholder="Например: wet asphalt, golden hour sunlight, brushed metal..." />
+                      <span class="setting-desc">Можно оставить пустым: модель сама улучшает материалы, свет и микродетали</span>
                     </div>
-                    <select id="select-up-tile-size" class="select-input select-compact">
-                      <option value="auto">Авто (512 GPU / 256 CPU)</option>
-                      <option value="256">256 px (экономия VRAM)</option>
-                      <option value="512">512 px (сбалансировано)</option>
-                      <option value="768">768 px (быстрее на 12+ ГБ)</option>
-                    </select>
+
+                    <div id="up-neural-strength-wrap" class="q-item hidden">
+                      <div class="q-label-row">
+                        <label for="range-up-f-strength">Сила перерисовки (Denoise)</label>
+                        <span id="val-up-f-strength" class="q-val">0.42</span>
+                      </div>
+                      <input id="range-up-f-strength" type="range" min="0.15" max="0.80" step="0.02" value="0.42" />
+                      <span class="setting-desc">Меньше = ближе к исходнику · Больше = заметнее изменения текстур и света</span>
+                    </div>
+
+                    <div id="up-neural-cn-wrap" class="q-item hidden">
+                      <div class="q-label-row">
+                        <label for="range-up-f-cn">Жёсткость геометрии (ControlNet)</label>
+                        <span id="val-up-f-cn" class="q-val">0.78</span>
+                      </div>
+                      <input id="range-up-f-cn" type="range" min="0.30" max="1.00" step="0.02" value="0.78" />
+                      <span class="setting-desc">Выше значение = точнее сохраняются контуры и 3D-геометрия сцены</span>
+                    </div>
+
+                    <div id="up-neural-color-wrap" class="q-item hidden">
+                      <div class="q-label-row">
+                        <label for="range-up-f-color">Сохранение цветов оригинала</label>
+                        <span id="val-up-f-color" class="q-val">45%</span>
+                      </div>
+                      <input id="range-up-f-color" type="range" min="0" max="100" step="5" value="45" />
+                      <span class="setting-desc">0% = свободная цветокоррекция · 100% = строго исходная палитра</span>
+                    </div>
+
+                    <div id="up-neural-seed-wrap" class="q-item hidden">
+                      <div class="q-label-row">
+                        <label for="num-up-f-seed">Seed</label>
+                      </div>
+                      <div class="up-seed-row">
+                        <input id="num-up-f-seed" class="text-input" type="number" min="0" max="99999999" step="1" value="42" />
+                        <button id="btn-up-f-seed-rand" type="button" class="btn btn-secondary btn-sm" title="Сгенерировать случайный seed">Случайный</button>
+                      </div>
+                      <span class="setting-desc">Одинаковый seed даёт повторяемый результат</span>
+                    </div>
+
+                    <div id="up-creativity-wrap" class="q-item conv-item-wide">
+                      <div class="q-label-row">
+                        <label for="range-up-creativity">Креативность Kandinsky</label>
+                        <span id="val-up-creativity" class="q-val">4</span>
+                      </div>
+                      <input id="range-up-creativity" type="range" min="0" max="8" step="1" value="4" />
+                      <span class="setting-desc">0 = строго как оригинал · 4 = рекомендуемый баланс · 8 = дорисовать детали и убрать шум</span>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-up-format">Формат сохранения</label>
+                      </div>
+                      <select id="select-up-format" class="select-input select-compact">
+                        <option value="source">Как исходник</option>
+                        <option value="PNG">PNG (без потерь)</option>
+                        <option value="WEBP">WebP</option>
+                        <option value="JPEG">JPEG</option>
+                        <option value="TIFF">TIFF</option>
+                      </select>
+                    </div>
+
+                    <div id="up-quality-wrap" class="q-item">
+                      <div class="q-label-row">
+                        <label for="range-up-quality">Качество (WebP / JPEG)</label>
+                        <span id="val-up-quality" class="q-val">95%</span>
+                      </div>
+                      <input id="range-up-quality" type="range" min="10" max="100" step="1" value="95" />
+                    </div>
+
+                    <div class="q-item">
+                      <label class="checkbox-row">
+                        <input id="toggle-up-seamless" type="checkbox" />
+                        <span>Бесшовный режим (3D-текстуры PBR)</span>
+                      </label>
+                      <span class="setting-desc">Циклический паддинг краёв (wrap) убирает видимые швы при тайлинге</span>
+                    </div>
+
+                    <div class="q-item">
+                      <label class="checkbox-row">
+                        <input id="toggle-up-alpha" type="checkbox" checked />
+                        <span>Сохранять альфа-канал (прозрачность)</span>
+                      </label>
+                      <span class="setting-desc">Чистит ореол на прозрачных границах и сохраняет маску PNG/WebP</span>
+                    </div>
+
+                    <div id="up-onnx-tile-wrap" class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-up-tile-size">Размер тайла (ONNX)</label>
+                      </div>
+                      <select id="select-up-tile-size" class="select-input select-compact">
+                        <option value="auto">Авто (512 GPU / 256 CPU)</option>
+                        <option value="256">256 px (экономия VRAM)</option>
+                        <option value="512">512 px (сбалансировано)</option>
+                        <option value="768">768 px (быстрее на 12+ ГБ)</option>
+                      </select>
+                    </div>
+
+                    <div id="up-onnx-overlap-wrap" class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-up-overlap">Перекрытие тайлов (ONNX)</label>
+                      </div>
+                      <select id="select-up-overlap" class="select-input select-compact">
+                        <option value="16">16 px</option>
+                        <option value="24" selected>24 px (рекомендуется)</option>
+                        <option value="32">32 px</option>
+                      </select>
+                    </div>
+
+                    <div id="up-kandinsky-overlap-wrap" class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-up-k-overlap">Перекрытие тайлов (Kandinsky)</label>
+                      </div>
+                      <select id="select-up-k-overlap" class="select-input select-compact">
+                        <option value="0.125">128 px (быстрее)</option>
+                        <option value="0.25" selected>256 px (рекомендуется)</option>
+                        <option value="0.375">384 px (минимум швов)</option>
+                      </select>
+                    </div>
+
+                    <div class="q-item">
+                      <div class="q-label-row">
+                        <label for="select-up-device">Устройство инференса</label>
+                      </div>
+                      <select id="select-up-device" class="select-input select-compact">
+                        <option value="auto">Авто (GPU при наличии)</option>
+                        <option value="gpu">Видеокарта (GPU)</option>
+                        <option value="cpu">Процессор (CPU)</option>
+                      </select>
+                    </div>
                   </div>
-                  <div class="q-item">
-                    <div class="q-label-row">
-                      <label for="select-up-overlap">Перекрытие тайлов</label>
+
+                  <div class="up-advanced-divider"></div>
+
+                  <div class="up-face-section">
+                    <div class="panel-head">
+                      <h3>Восстановление лиц (2-й проход ONNX)</h3>
+                      <span id="up-face-active-badge" class="badge-muted">Выкл</span>
                     </div>
-                    <select id="select-up-overlap" class="select-input select-compact">
-                      <option value="16">16 px</option>
-                      <option value="24" selected>24 px (рекомендуется)</option>
-                      <option value="32">32 px</option>
-                    </select>
-                  </div>
-                  <div class="q-item">
-                    <div class="q-label-row">
-                      <label for="select-up-device">Устройство инференса</label>
+                    <div id="up-face-models-grid" class="up-face-grid"></div>
+                    <div id="up-face-combo-warning" class="up-hdr-warning up-combo-warn hidden">
+                      <span>Для фото с людьми лучше выбрать <strong>Kandinsky ImageSR 2.0</strong>.</span>
+                      <button id="btn-up-switch-photo-model" type="button" class="btn btn-secondary btn-xs">Выбрать Kandinsky</button>
                     </div>
-                    <select id="select-up-device" class="select-input select-compact">
-                      <option value="auto">Авто (GPU при наличии)</option>
-                      <option value="gpu">Видеокарта (GPU)</option>
-                      <option value="cpu">Процессор (CPU)</option>
-                    </select>
+                    <div id="up-face-controls" class="quality-grid hidden">
+                      <div class="q-item">
+                        <div class="q-label-row">
+                          <label for="range-up-face-strength">Сила восстановления лиц</label>
+                          <span id="val-up-face-strength" class="q-val">85%</span>
+                        </div>
+                        <input id="range-up-face-strength" type="range" min="10" max="100" step="5" value="85" />
+                        <span class="setting-desc">Насколько сильно смешивать восстановленное лицо с апскейлом</span>
+                      </div>
+                      <div id="up-face-fidelity-wrap" class="q-item">
+                        <div class="q-label-row">
+                          <label for="range-up-face-fidelity">Верность оригиналу (CodeFormer)</label>
+                          <span id="val-up-face-fidelity" class="q-val">0.55</span>
+                        </div>
+                        <input id="range-up-face-fidelity" type="range" min="0" max="1" step="0.05" value="0.55" />
+                        <span class="setting-desc">Меньше (0.2-0.4) = чище на сильном мыле · Больше (0.7-0.9) = ближе к исходным чертам</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -1895,7 +2148,7 @@
                   <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <polygon points="6 4 20 12 6 20 6 4" />
                   </svg>
-                  <span>Запустить апскейл</span>
+                  <span id="btn-up-start-label">Запустить апскейл</span>
                 </button>
                 <button id="btn-up-cancel" type="button" class="btn btn-danger btn-sm hidden">Отмена</button>
               </div>
@@ -1961,20 +2214,32 @@
 
       <div class="modal-body">
         <nav id="settings-nav" class="settings-nav" role="tablist" aria-label="Разделы настроек">
-          <div class="settings-nav-group">Общие</div>
-          <button type="button" role="tab" aria-selected="true" class="settings-tab active" data-tab="appearance">Оформление и темы</button>
-          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="fonts">Шрифты</button>
-          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="system">Система и трей</button>
+          <div class="settings-nav-scroll">
+            <div class="settings-nav-group">Общие</div>
+            <button type="button" role="tab" aria-selected="true" class="settings-tab active" data-tab="appearance">Оформление и темы</button>
+            <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="fonts">Шрифты</button>
+            <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="system">Система и трей</button>
 
-          <div class="settings-nav-group">Blender Рендер</div>
-          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="blender">Blender и папки</button>
-          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="telegram">Telegram</button>
+            <div class="settings-nav-group">Blender Рендер</div>
+            <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="blender">Blender и папки</button>
+            <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="telegram">Telegram</button>
 
-          <div class="settings-nav-group">Аудио в текст</div>
-          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="engine">Модель и аудио</button>
-          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="replacements">Замена слов</button>
-          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="storage">Сохранение</button>
-          <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="stats">Статистика</button>
+            <div class="settings-nav-group">Аудио в текст</div>
+            <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="engine">Модель и аудио</button>
+            <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="replacements">Замена слов</button>
+            <button type="button" role="tab" aria-selected="false" class="settings-tab" data-tab="storage">Сохранение</button>
+          </div>
+
+          <div class="settings-nav-footer">
+            <button type="button" role="tab" aria-selected="false" class="settings-tab settings-tab-footer" data-tab="stats">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="20" x2="18" y2="10" />
+                <line x1="12" y1="20" x2="12" y2="4" />
+                <line x1="6" y1="20" x2="6" y2="14" />
+              </svg>
+              <span>Статистика</span>
+            </button>
+          </div>
         </nav>
 
         <div id="settings-nav-resizer" class="panel-resizer panel-resizer-x" role="separator" aria-orientation="vertical" aria-label="Изменить ширину меню настроек" aria-valuemin="150" aria-valuemax="320" aria-valuenow="204" tabindex="0" title="Потяни, чтобы изменить ширину (двойной клик - сброс)"></div>
@@ -2051,6 +2316,16 @@
                   <span id="val-line-height" class="range-val">1.60</span>
                 </div>
               </div>
+            </div>
+            <div class="setting-block">
+              <div class="setting-block-head">
+                <div class="setting-label-col">
+                  <h3>Порядок вкладок панели</h3>
+                  <p class="setting-desc">Задаёт расположение инструментов слева направо и клавиши Ctrl+1..9. Вкладки также можно перетаскивать мышкой прямо сверху.</p>
+                </div>
+                <button id="btn-reset-tab-order" type="button" class="btn btn-ghost btn-sm">По умолчанию</button>
+              </div>
+              <div id="tab-order-list" class="tab-order-list"></div>
             </div>
           </div>
 
@@ -2200,6 +2475,7 @@
                   <option value="sound">Звуковой сигнал Windows</option>
                   <option value="open_folder">Открыть папку с рендером</option>
                   <option value="sleep">Перевести ПК в сон</option>
+                  <option value="restart">Перезагрузить ПК (через 60 сек)</option>
                   <option value="shutdown">Выключить ПК (через 60 сек)</option>
                 </select>
               </div>
@@ -2281,21 +2557,6 @@
               <div id="tg-remote-children" class="setting-group-body">
                 <div class="setting-row">
                   <div class="setting-label-col">
-                    <label for="toggle-tg-miniapp">Приложение внутри Telegram (Mini App)</label>
-                    <span id="tg-miniapp-status-desc" class="setting-desc">Добавляет кнопку «Пульт» в меню чата с мобильным интерфейсом (через бесплатный HTTPS-туннель Cloudflare)</span>
-                  </div>
-                  <div class="inline-actions">
-                    <span id="tg-miniapp-status-badge" class="meta-pill meta-pill-off">Выключен</span>
-                    <button id="btn-tg-miniapp-restart" type="button" class="btn btn-ghost btn-sm" title="Перезапустить HTTPS-туннель">Обновить</button>
-                    <label class="switch">
-                      <input id="toggle-tg-miniapp" type="checkbox" />
-                      <span class="slider"></span>
-                    </label>
-                  </div>
-                </div>
-
-                <div class="setting-row">
-                  <div class="setting-label-col">
                     <label for="toggle-tg-startup">Уведомлять при автозапуске ПК</label>
                     <span class="setting-desc">Присылает пульт только при автозапуске с Windows (заменяет прошлый пульт, без спама при обычном открытии)</span>
                   </div>
@@ -2323,13 +2584,6 @@
                     <button id="btn-pick-tg-projects-dir" type="button" class="btn btn-secondary btn-sm">Выбрать</button>
                     <button id="btn-clear-tg-projects-dir" type="button" class="btn btn-ghost btn-sm">Сбросить</button>
                   </div>
-                </div>
-
-                <div class="setting-col">
-                  <label for="input-cf-tunnel-token">Cloudflare Named Tunnel (опционально, защита от лимита 429)</label>
-                  <span class="setting-desc">Если указаны оба поля, вместо временного trycloudflare.com используется твой постоянный туннель Cloudflare Zero Trust</span>
-                  <input id="input-cf-tunnel-token" class="text-input" type="password" placeholder="Tunnel Token (eyJhIjoi...)" autocomplete="off" />
-                  <input id="input-cf-tunnel-url" class="text-input" type="text" placeholder="https://multitool.example.com" autocomplete="off" />
                 </div>
 
                 <div class="setting-row setting-row-spaced">
@@ -2389,6 +2643,79 @@
                     </select>
                   </div>
                 </div>
+
+                <div class="setting-row setting-row-spaced">
+                  <div class="setting-label-col">
+                    <label for="toggle-tg-upscale-enabled">Апскейл картинок (Telegram)</label>
+                    <span class="setting-desc">Принимать фото и файлы изображений в чате бота и возвращать апскейл файлом без сжатия</span>
+                  </div>
+                  <label class="switch">
+                    <input id="toggle-tg-upscale-enabled" type="checkbox" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div id="tg-upscale-children" class="setting-group-body">
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="select-tg-upscale-model">Модель апскейла</label>
+                      <span class="setting-desc">«Авто» выбирает лучшую установленную модель (можно переопределить подписью kandinsky / ultra / art)</span>
+                    </div>
+                    <select id="select-tg-upscale-model" class="select-input">
+                      <option value="auto">Авто (лучшая установленная)</option>
+                      <option value="kandinsky_sr2_w4a8">Kandinsky ImageSR 2.0</option>
+                      <option value="4x_ultrasharp">4x-UltraSharp (ONNX)</option>
+                      <option value="realesrgan_x4_anime">RealESRGAN x4 Art (ONNX)</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="select-tg-upscale-scale">Масштаб по умолчанию</label>
+                      <span class="setting-desc">Разово можно указать 2x или 4x в подписи к картинке</span>
+                    </div>
+                    <select id="select-tg-upscale-scale" class="select-input">
+                      <option value="4x">4x</option>
+                      <option value="2x">2x</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="select-tg-upscale-format">Формат отправляемого файла</label>
+                      <span class="setting-desc">Если PNG превысит лимит Telegram 50 МБ, бот автоматически сохранит JPEG 95%</span>
+                    </div>
+                    <select id="select-tg-upscale-format" class="select-input">
+                      <option value="PNG">PNG (без потерь)</option>
+                      <option value="JPEG">JPEG (95%)</option>
+                      <option value="WEBP">WebP (95%)</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="select-tg-upscale-face-restore">Восстановление лиц</label>
+                      <span class="setting-desc">Разово можно включить подписью face к картинке</span>
+                    </div>
+                    <select id="select-tg-upscale-face-restore" class="select-input">
+                      <option value="none">Выкл</option>
+                      <option value="codeformer">CodeFormer</option>
+                      <option value="gfpgan_v14">GFPGAN v1.4</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-col">
+                      <label for="select-tg-upscale-during-render">Во время активного рендера Blender</label>
+                      <span class="setting-desc">Защита от нехватки видеопамяти (VRAM) при параллельном рендере</span>
+                    </div>
+                    <select id="select-tg-upscale-during-render" class="select-input">
+                      <option value="ask">Спросить кнопкой в чате</option>
+                      <option value="defer">Отложить до конца рендера</option>
+                      <option value="cpu">Автоматически на CPU (ONNX)</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2398,7 +2725,7 @@
                 <li>Открой <code>@BotFather</code> в Telegram, отправь <code>/newbot</code> и скопируй выданный токен.</li>
                 <li>Вставь токен в поле выше, перейди в созданного бота и нажми <code>Start</code> (или отправь любое сообщение).</li>
                 <li>Нажми <strong>«Определить ID»</strong>, затем <strong>«Тест»</strong>.</li>
-                <li>В боте доступны команды <code>/panel</code>, <code>/status</code>, <code>/preview</code>, <code>/projects</code>, <code>/scenes</code>, <code>/settings</code> и <code>/power</code>.</li>
+                <li>В боте доступны команды <code>/panel</code>, <code>/status</code>, <code>/preview</code>, <code>/projects</code>, <code>/scenes</code>, <code>/settings</code>, <code>/whisper</code>, <code>/upscale</code>, <code>/show</code> и <code>/power</code>.</li>
               </ol>
             </div>
           </div>
@@ -2740,12 +3067,16 @@
             </div>
           </div>
 
-          <!-- Tab: Statistics -->
+          <!-- Tab: Statistics (All Tools) -->
           <div class="settings-pane" data-pane="stats">
-            <div class="setting-block">
-              <h3>Статистика расшифровок</h3>
-              <div id="stats-grid" class="stats-grid"></div>
+            <div class="stats-pane-header">
+              <div class="setting-label-col">
+                <h3>Статистика инструментов</h3>
+                <p class="setting-desc">Сводные показатели работы всех модулей MultiTool (хранятся отдельно в data/stats.json и не сбрасываются при очистке истории)</p>
+              </div>
+              <button id="btn-reset-stats" type="button" class="btn btn-ghost btn-sm btn-danger-text">Сбросить статистику</button>
             </div>
+            <div id="stats-sections" class="stats-sections"></div>
           </div>
         </div>
       </div>

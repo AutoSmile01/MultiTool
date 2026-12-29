@@ -11,6 +11,9 @@ import av
 import numpy as np
 from PIL import Image, ImageOps
 
+# Allow valid high-res renders and 4x-upscaled 4K/16K textures (~268 MP)
+Image.MAX_IMAGE_PIXELS = 300_000_000
+
 SEQUENCE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".exr", ".hdr", ".tif", ".tiff", ".webp", ".avif", ".tga", ".bmp"}
 IMAGE_EXTENSIONS = {
     ".png",
@@ -314,6 +317,7 @@ def probe_image_metadata(path: Path) -> dict[str, Any]:
                 "width": w,
                 "height": h,
                 "format": fmt_label,
+                "is_hdr": True,
                 "has_alpha": has_alpha,
                 "is_animated": False,
                 "n_frames": 1,
@@ -342,6 +346,7 @@ def probe_image_metadata(path: Path) -> dict[str, Any]:
             "width": w,
             "height": h,
             "format": fmt,
+            "is_hdr": False,
             "has_alpha": has_alpha,
             "is_animated": is_animated,
             "n_frames": n_frames,
@@ -356,7 +361,14 @@ def detect_sequence_in_folder(
     preferred_prefix: str = "",
 ) -> dict[str, Any]:
     """Detect an image sequence from either a folder path or a single frame file path."""
-    target = Path(path_or_dir)
+    raw_str = str(path_or_dir or "").strip()
+    if not raw_str:
+        return {"ok": False, "error": "Путь не указан"}
+    from .system_utils import is_unc_path
+
+    if is_unc_path(raw_str):
+        return {"ok": False, "error": "Сетевые UNC-пути не поддерживаются"}
+    target = Path(raw_str)
     selected_file: Path | None = None
     if target.is_file():
         selected_file = target

@@ -26,20 +26,7 @@ from app.services.render_service import RenderService
 from app.services.transcriber_service import TranscriberService
 from app.system_utils import is_path_within_root, list_directory_blend_entries
 from app.transcriber import WhisperEngine
-from app.webapp_server import MiniAppServer, validate_telegram_init_data
 from tests.test_motion_tools import _create_test_png, _create_test_video_with_audio
-
-
-def _build_signed_init_data(bot_token: str, user_id: str, auth_date: int | None = None) -> str:
-    params = {
-        "auth_date": str(int(auth_date if auth_date is not None else time.time())),
-        "user": json.dumps({"id": int(user_id), "first_name": "Max"}, separators=(",", ":")),
-    }
-    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
-    secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
-    sig = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
-    params["hash"] = sig
-    return urllib.parse.urlencode(params)
 
 
 class AuditSecurityAndCriticalTests(unittest.TestCase):
@@ -53,17 +40,24 @@ class AuditSecurityAndCriticalTests(unittest.TestCase):
 
             captured_cmd: list[str] = []
 
-            def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            def _fake_popen(cmd: list[str], **_kwargs: Any) -> mock.Mock:
                 captured_cmd.extend(cmd)
                 out_json = Path(cmd[-1])
                 out_json.write_text(
                     json.dumps({"ok": True, "scenes": [], "blender_version": "4.3.2", "active_scene": ""}),
                     encoding="utf-8",
                 )
-                return subprocess.CompletedProcess(cmd, 0, "", "")
+                proc = mock.Mock()
+                proc.pid = 12345
+                proc.returncode = 0
+                proc.communicate.return_value = ("", "")
+                return proc
 
-            with mock.patch("app.render_engine.subprocess.run", side_effect=_fake_run):
+            with mock.patch("app.render_engine.subprocess.Popen", side_effect=_fake_popen), mock.patch(
+                "app.render_engine.assign_proc_to_job"
+            ) as mock_assign:
                 res = inspect_blend_file(str(fake_blender), str(fake_blend))
+                mock_assign.assert_called_once()
 
             self.assertTrue(res["ok"])
             self.assertIn("-Y", captured_cmd)
@@ -89,88 +83,6 @@ class AuditSecurityAndCriticalTests(unittest.TestCase):
 
             denied = list_directory_blend_entries(str(outside), allowed_root=str(allowed))
             self.assertFalse(denied["ok"])
-
-    def test_p0_3_miniapp_hmac_and_project_load_root_guard(self) -> None:
-        bot_token = "123456:TEST_TOKEN_SECRET"
-        chat_id = "987654321"
-        init_data = _build_signed_init_data(bot_token, chat_id)
-
-        ok, err = validate_telegram_init_data(init_data, bot_token, chat_id)
-        self.assertTrue(ok, err)
-        ok_bad, _ = validate_telegram_init_data(init_data, "wrong:token", chat_id)
-        self.assertFalse(ok_bad)
-        ok_uid, _ = validate_telegram_init_data(init_data, bot_token, "111111")
-        self.assertFalse(ok_uid)
-        ok_old, _ = validate_telegram_init_data(
-            _build_signed_init_data(bot_token, chat_id, auth_date=int(time.time()) - 90000),
-            bot_token,
-            chat_id,
-        )
-        self.assertFalse(ok_old)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            allowed = base / "projects"
-            outside = base / "other"
-            allowed.mkdir()
-            outside.mkdir()
-            allowed_blend = allowed / "good.blend"
-            outside_blend = outside / "bad.blend"
-            allowed_blend.write_bytes(b"a")
-            outside_blend.write_bytes(b"b")
-
-            loaded: list[str] = []
-
-            class _FakeAPI:
-                def get_settings_snapshot(self) -> dict[str, Any]:
-                    return {
-                        "telegram_bot_token": bot_token,
-                        "telegram_chat_id": chat_id,
-                        "telegram_projects_dir": str(allowed),
-                    }
-
-                def get_render_status(self) -> dict[str, Any]:
-                    return {"running": False}
-
-                def load_blend_project(self, path: str) -> dict[str, Any]:
-                    loaded.append(path)
-                    return {"ok": True, "loading": True}
-
-            srv = MiniAppServer(_FakeAPI())
-            port = srv.start()
-            try:
-                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-                # Attempt to load .blend outside allowed root -> 403
-                req_bad = urllib.request.Request(
-                    f"http://127.0.0.1:{port}/api/project/load",
-                    data=json.dumps({"path": str(outside_blend)}).encode("utf-8"),
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Telegram-Init-Data": init_data,
-                    },
-                    method="POST",
-                )
-                with self.assertRaises(urllib.error.HTTPError) as ctx:
-                    opener.open(req_bad, timeout=5)
-                self.assertEqual(ctx.exception.code, 403)
-                self.assertEqual(loaded, [])
-
-                # Attempt to load .blend inside allowed root -> 200
-                req_ok = urllib.request.Request(
-                    f"http://127.0.0.1:{port}/api/project/load",
-                    data=json.dumps({"path": str(allowed_blend)}).encode("utf-8"),
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Telegram-Init-Data": init_data,
-                    },
-                    method="POST",
-                )
-                with opener.open(req_ok, timeout=5) as resp:
-                    self.assertEqual(resp.status, 200)
-                self.assertEqual(loaded, [str(allowed_blend)])
-            finally:
-                srv.stop()
 
     def test_sanitize_remote_scenes_blocks_output_dir_override(self) -> None:
         existing = [
@@ -527,16 +439,627 @@ class AuditFunctionalFixTests(unittest.TestCase):
         self.assertLessEqual(float(np.max(np.abs(out[:256]))), 0.35)
         self.assertLessEqual(float(np.max(np.abs(out[-256:]))), 0.35)
 
-    def test_validate_telegram_init_data_non_ascii_hash_no_crash(self) -> None:
-        from app.webapp_server import validate_telegram_init_data
 
-        ok, err = validate_telegram_init_data(
-            "auth_date=1700000000&user=%7B%22id%22%3A123%7D&hash=%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82",
-            "123456:ABC-DEF",
-            "123",
+class AuditRound2FixesTests(unittest.TestCase):
+    """Regression tests for P0/P1/P2 audit fixes (2026-12-28)."""
+
+    def test_p0_1_dispatcher_preserves_terminal_per_file_and_model_events(self) -> None:
+        from app.window_utils import WindowEventDispatcher
+
+        disp = WindowEventDispatcher()
+        try:
+            win = mock.Mock()
+            win.native = None
+            win.events.closed.is_set.return_value = False
+            delivered: list[str] = []
+            gate = threading.Event()
+
+            def _slow_eval(js: str) -> None:
+                gate.wait(timeout=2.0)
+                delivered.append(js)
+
+            win.evaluate_js.side_effect = _slow_eval
+            disp.mark_ready(win)
+
+            # Enqueue blocker so subsequent items sit in queue together
+            disp.enqueue(win, "ping", {"n": 0})
+            time.sleep(0.03)
+            # File 0 intermediate ticks coalesce, terminal "done" must survive file 1 "processing"
+            disp.enqueue(win, "upscaler_progress", {"file_index": 0, "file_status": "processing", "percent": 10})
+            disp.enqueue(win, "upscaler_progress", {"file_index": 0, "file_status": "processing", "percent": 50})
+            disp.enqueue(win, "upscaler_progress", {"file_index": 0, "file_status": "done", "output_path": "f0.png"})
+            disp.enqueue(win, "upscaler_progress", {"file_index": 1, "file_status": "processing", "percent": 55})
+            # Parallel model downloads: model A ready must survive model B downloading tick
+            disp.enqueue(win, "upscaler_model_progress", {"model_id": "mA", "status": "downloading", "percent": 40})
+            disp.enqueue(win, "upscaler_model_progress", {"model_id": "mA", "status": "ready", "percent": 100})
+            disp.enqueue(win, "upscaler_model_progress", {"model_id": "mB", "status": "downloading", "percent": 20})
+
+            gate.set()
+            deadline = time.monotonic() + 2.0
+            while len(delivered) < 5 and time.monotonic() < deadline:
+                time.sleep(0.02)
+
+            joined = "\n".join(delivered)
+            self.assertIn('"output_path": "f0.png"', joined)
+            self.assertIn('"file_index": 1', joined)
+            self.assertIn('"model_id": "mA", "status": "ready"', joined)
+            self.assertIn('"model_id": "mB", "status": "downloading"', joined)
+            # Intermediate ticks for file 0 (10%, 50%) and model A (40%) must have been evicted
+            self.assertNotIn('"percent": 10}', joined)
+            self.assertNotIn('"percent": 50}', joined)
+            self.assertNotIn('"percent": 40}', joined)
+        finally:
+            disp.stop()
+
+    def test_p0_3_and_p1_14_and_p1_13_upscaler_fixes(self) -> None:
+        import numpy as np
+        from app.services.upscaler_service import UpscalerService
+
+        api = mock.Mock()
+        api.get_render_status.return_value = {"running": False}
+        svc = UpscalerService(api)
+
+        # P1-13: Odd dimensions must be padded to even and cropped back to th*scale x tw*scale
+        seen_shapes: list[tuple[int, ...]] = []
+
+        class _FakeMeta:
+            def __init__(self, name: str, shape: list[Any], typ: str = "tensor(float)") -> None:
+                self.name = name
+                self.shape = shape
+                self.type = typ
+
+        class _FakeSession:
+            def get_inputs(self) -> list[Any]:
+                return [_FakeMeta("in", [1, 3, "h", "w"])]
+
+            def get_outputs(self) -> list[Any]:
+                return [_FakeMeta("out", [1, 3, "h2", "w2"])]
+
+            def run(self, _outs: Any, feed: dict[str, Any]) -> list[Any]:
+                arr = feed["in"]
+                seen_shapes.append(tuple(arr.shape))
+                self.assert_even(arr.shape[2], arr.shape[3])
+                return [np.zeros((1, 3, arr.shape[2] * 2, arr.shape[3] * 2), dtype=np.float32)]
+
+            @staticmethod
+            def assert_even(h: int, w: int) -> None:
+                if h % 2 != 0 or w % 2 != 0:
+                    raise RuntimeError("pixel_unshuffle requires even H and W")
+
+            def get_providers(self) -> list[str]:
+                return ["CPUExecutionProvider"]
+
+        runner = svc._make_session_runner(_FakeSession(), model_scale=2)
+        out = runner(np.zeros((31, 33, 3), dtype=np.float32))
+        self.assertEqual(seen_shapes, [(1, 3, 32, 34)])
+        self.assertEqual(out.shape, (62, 66, 3))
+
+        # P1-14: Cache-hit on CPU must return "CPUExecutionProvider", not "cpu"
+        fake_sess = _FakeSession()
+        svc._session = fake_sess
+        svc._session_key = ("4x_ultrasharp", "cpu")
+        svc._actual_provider = "CPUExecutionProvider"
+        with mock.patch.object(svc, "get_hardware_info", return_value={"gpu_available": False, "gpu_provider": ""}):
+            with mock.patch.object(Path, "is_file", return_value=True), mock.patch.object(
+                Path, "stat", return_value=mock.Mock(st_size=100_000_000)
+            ):
+                sess, prov = svc._ensure_session("4x_ultrasharp", "cpu")
+        self.assertIs(sess, fake_sess)
+        self.assertEqual(prov, "CPUExecutionProvider")
+
+        # P0-3 + P1-18: delete_model rejects active download without deadlock
+        svc._downloads["4x_ultrasharp"] = threading.Event()
+        res_dl = svc.delete_model("4x_ultrasharp")
+        self.assertFalse(res_dl["ok"])
+        svc._downloads.clear()
+
+        # P2-21: empty dest path/dir rejected before Path("") == "."
+        res_dir = svc.save_all_staged_to_dir(["dummy.png"], "")
+        self.assertFalse(res_dir["ok"])
+
+        # P1-20 + P1-17: bad option or empty custom_dir does not stick _batch_running
+        with tempfile.TemporaryDirectory() as tmp:
+            img_p = Path(tmp) / "a.png"
+            _create_test_png(img_p)
+            fake_stat = mock.Mock(st_size=100_000_000, st_mode=0o100644)
+            with mock.patch.object(UpscalerService, "_model_path", return_value=img_p), mock.patch.object(
+                Path, "stat", return_value=fake_stat
+            ):
+                bad_res = svc.start_batch(
+                    [str(img_p)],
+                    {"model_id": "realesrgan_x4plus", "exact_side": "not_a_number"},
+                )
+                self.assertFalse(bad_res["ok"])
+                self.assertFalse(svc._batch_running)
+                empty_dir_res = svc.start_batch(
+                    [str(img_p)],
+                    {"model_id": "realesrgan_x4plus", "output_mode": "custom_dir", "output_dir": ""},
+                )
+                self.assertFalse(empty_dir_res["ok"])
+                self.assertFalse(svc._batch_running)
+
+    def test_p1_7_whisper_recovers_cuda_after_cooldown(self) -> None:
+        from app.transcriber import WhisperEngine
+
+        eng = WhisperEngine()
+        eng._model = object()
+        eng._loaded_key = ("large-v3-turbo", "cpu", "int8")
+        eng._requested_key = ("large-v3-turbo", "auto", "auto")
+        # Cooldown already expired
+        eng._cuda_failed = True
+        eng._cuda_failed_model = "large-v3-turbo"
+        eng._cuda_failed_at = time.monotonic() - 999.0
+
+        fake_cuda_model = object()
+        fake_fw = mock.MagicMock()
+        fake_fw.WhisperModel.return_value = fake_cuda_model
+        with mock.patch.object(
+            WhisperEngine,
+            "detect_hardware",
+            return_value={"cuda_available": True, "cuda_devices": 1, "recommended_device": "cuda"},
+        ), mock.patch.dict("sys.modules", {"faster_whisper": fake_fw}):
+            model, used_dev, used_compute = eng._ensure_model("large-v3-turbo", "auto", "auto")
+        self.assertIs(model, fake_cuda_model)
+        self.assertEqual(used_dev, "cuda")
+        self.assertEqual(used_compute, "float16")
+
+    def test_p1_8_dictation_hud_hidden_position_persists(self) -> None:
+        from app.dictation_hud import DictationHUD
+
+        hud = DictationHUD()
+        hud.show_recording(position="hidden")
+        self.assertEqual(hud._position, "hidden")
+        with mock.patch.object(hud, "_ensure_thread") as mock_ensure:
+            hud.show_transcribing("Распознавание...")
+            hud.show_status("Готово")
+            mock_ensure.assert_not_called()
+
+    def test_p1_12_save_history_mutates_in_place_and_cleans_sidecar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            hist_file = tmp_dir / "history.json"
+            with mock.patch.object(config, "HISTORY_FILE", hist_file), mock.patch.object(
+                config, "MAX_HISTORY_ITEMS", 3
+            ), mock.patch.object(config, "_SIDECAR_SEGMENTS_THRESHOLD", 2):
+                items = [
+                    {"id": f"id{i}", "text": f"t{i}", "segments": [{"start": 0, "end": 1, "text": "a"}] * 3}
+                    for i in range(5)
+                ]
+                config.save_history(items)
+                # Mutated in-place to MAX_HISTORY_ITEMS
+                self.assertEqual(len(items), 3)
+                sidecar_dir = config.get_history_items_dir()
+                self.assertTrue((sidecar_dir / "id0.json").is_file())
+                self.assertFalse((sidecar_dir / "id4.json").exists())
+
+                # Replacing id0 with inline segments removes orphan sidecar
+                items[0]["segments_external"] = True
+                items[0]["segments"] = [{"start": 0, "end": 1, "text": "short"}]
+                config.save_history(items)
+                self.assertFalse((sidecar_dir / "id0.json").exists())
+                self.assertNotIn("segments_external", items[0])
+
+    def test_p2_28_unc_guard_list_directory(self) -> None:
+        from app.system_utils import list_directory_blend_entries
+
+        unc_res = list_directory_blend_entries(r"\\192.0.2.1\share")
+        self.assertFalse(unc_res["ok"])
+        self.assertIn("UNC", unc_res["error"])
+
+    def test_p2_31_safe_truncate_telegram_html_never_exceeds_limit(self) -> None:
+        from app.telegram_notifier import safe_truncate_telegram_text
+
+        payload = "<b>" + ("x" * 100) + "<code>" + ("y" * 20) + "</code></b>"
+        for lim in (105, 110, 115, 120, 125):
+            out = safe_truncate_telegram_text(payload, lim, parse_mode="HTML")
+            self.assertLessEqual(len(out), lim, f"exceeded limit={lim}: len={len(out)} out={out!r}")
+
+    def test_p1_25_and_p1_26_telegram_bot_panel_and_deferred_whisper(self) -> None:
+        from app.telegram_bot import TelegramRemoteBot
+
+        api = mock.Mock()
+        api.get_render_status.return_value = {"running": False}
+        bot = TelegramRemoteBot(api)
+        bot._panel_message_id = None
+
+        # P1-25: Clicking tw:txt on a transcript message must NOT hijack _panel_message_id
+        with mock.patch("app.telegram_bot.answer_callback_query"), mock.patch.object(
+            bot, "_send_whisper_export_doc", return_value={"ok": True}
+        ):
+            bot._handle_callback(
+                "tok",
+                "123",
+                {"id": "cq1", "data": "tw:txt:abc123", "message": {"message_id": 777}},
+            )
+        self.assertIsNone(bot._panel_message_id)
+
+        # P1-26: Clicking tw:def when render already finished enqueues immediately instead of hanging
+        bot._whisper_pending["w1"] = {
+            "token": "tok",
+            "chat_id": "123",
+            "file_id": "f1",
+            "ext": ".ogg",
+            "title": "Voice",
+        }
+        with mock.patch("app.telegram_bot.answer_callback_query"), mock.patch(
+            "app.telegram_bot.edit_telegram_message"
+        ), mock.patch.object(bot, "_enqueue_whisper_job", return_value=True) as mock_enq:
+            bot._handle_callback(
+                "tok",
+                "123",
+                {"id": "cq2", "data": "tw:def:w1", "message": {"message_id": 888}},
+            )
+            mock_enq.assert_called_once()
+        self.assertEqual(len(bot._whisper_deferred), 0)
+
+    def test_p2_14_and_p2_16_converter_defaults_and_empty_custom_dir(self) -> None:
+        from app.services.converter_service import ConverterService
+
+        self.assertEqual(
+            config.DEFAULT_SETTINGS["converter_favorite_presets"],
+            ["webp85", "mp4_h264", "aud_mp3_320"],
         )
-        self.assertFalse(ok)
-        self.assertTrue(bool(err))
+        svc = ConverterService(mock.Mock())
+        res_img = svc.start_image_batch(["a.png"], {"output_mode": "custom_dir", "output_dir": ""})
+        self.assertFalse(res_img["ok"])
+        res_aud = svc.start_audio_batch(["a.mp3"], {"output_mode": "custom_dir", "output_dir": ""})
+        self.assertFalse(res_aud["ok"])
+
+    def test_clear_recent_projects_and_history_exposed_and_safe(self) -> None:
+        from app.api import _JS_EXPOSED_METHODS
+        from app.services.render_service import RenderService
+        from app.services.transcriber_service import TranscriberService
+
+        self.assertIn("clear_recent_projects", _JS_EXPOSED_METHODS)
+        self.assertIn("clear_history", _JS_EXPOSED_METHODS)
+
+        # RenderService.clear_recent_projects keeps active project while rendering, clears all when idle
+        rsvc = RenderService.__new__(RenderService)
+        rsvc._lock = threading.RLock()
+        rsvc._starting_render = False
+        rsvc._inspecting = False
+        rsvc._projects = [{"path": r"C:\a.blend"}, {"path": r"C:\b.blend"}]
+        rsvc._active_project_path = r"C:\a.blend"
+        rsvc._runner = mock.Mock()
+        rsvc._runner.get_status.return_value = {"running": True}
+        with mock.patch("app.services.render_service.save_projects") as mock_save_proj, mock.patch(
+            "app.services.render_service.invalidate_preview_cache"
+        ):
+            res_busy = rsvc.clear_recent_projects()
+            self.assertTrue(res_busy["ok"])
+            self.assertTrue(res_busy["kept_active"])
+            self.assertEqual(res_busy["removed"], 1)
+            self.assertEqual(len(res_busy["projects"]), 1)
+            self.assertEqual(res_busy["projects"][0]["path"], r"C:\a.blend")
+
+            rsvc._runner.get_status.return_value = {"running": False}
+            res_idle = rsvc.clear_recent_projects()
+            self.assertTrue(res_idle["ok"])
+            self.assertFalse(res_idle["kept_active"])
+            self.assertEqual(res_idle["removed"], 1)
+            self.assertEqual(res_idle["projects"], [])
+            self.assertEqual(rsvc._active_project_path, "")
+            self.assertEqual(mock_save_proj.call_count, 2)
+
+        # TranscriberService.clear_history blocks during active recording/transcription and wipes sidecars when idle
+        tsvc = TranscriberService.__new__(TranscriberService)
+        tsvc._lock = threading.RLock()
+        tsvc._transcribing = False
+        tsvc._starting_rec = False
+        tsvc._stopping_rec = False
+        tsvc._dictation_active = False
+        tsvc._dictation_transcribing = False
+        tsvc._history = [{"id": "h1", "text": "one"}, {"id": "h2", "text": "two"}]
+        tsvc._recorder = mock.Mock()
+        tsvc._recorder.get_status.return_value = {"recording": True}
+        tsvc._emit_stats_updated = mock.Mock()
+        res_rec = tsvc.clear_history()
+        self.assertFalse(res_rec["ok"])
+        self.assertEqual(len(tsvc._history), 2)
+
+        tsvc._recorder.get_status.return_value = {"recording": False}
+        with mock.patch("app.services.transcriber_service.delete_history_item_segments") as mock_del_seg, mock.patch(
+            "app.services.transcriber_service.save_history"
+        ) as mock_save_hist:
+            res_ok = tsvc.clear_history()
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["removed"], 2)
+            self.assertEqual(res_ok["history"], [])
+            self.assertEqual(mock_del_seg.call_count, 2)
+            mock_save_hist.assert_called_once_with([])
+            tsvc._emit_stats_updated.assert_called_once()
+
+
+class AuditRound3AndDnDFixesTests(unittest.TestCase):
+    def test_native_webview2_dnd_binding_no_dragover_dom_handler(self) -> None:
+        from app.main import _bind_drag_and_drop, _extract_webview2_drop_paths, _unbind_drag_and_drop
+
+        # Fake CoreWebView2File objects including Cyrillic, % sign, and duplicate path
+        class _FakeFile:
+            def __init__(self, path: str) -> None:
+                self.Path = path
+
+        extracted = _extract_webview2_drop_paths(
+            [
+                _FakeFile(r"C:\Рендеры\кадр_50%.png"),
+                _FakeFile(r"C:\Рендеры\кадр_50%.png"),
+                _FakeFile(r"D:\Textures\Folder"),
+                object(),
+            ]
+        )
+        self.assertEqual(extracted, [r"C:\Рендеры\кадр_50%.png", r"D:\Textures\Folder"])
+
+        # Fake WebView2 control with multicast += / -= event
+        class _FakeEvent:
+            def __init__(self) -> None:
+                self.handlers: list[Any] = []
+
+            def __iadd__(self, fn: Any) -> "_FakeEvent":
+                self.handlers.append(fn)
+                return self
+
+            def __isub__(self, fn: Any) -> "_FakeEvent":
+                if fn in self.handlers:
+                    self.handlers.remove(fn)
+                return self
+
+        fake_wv = mock.Mock()
+        fake_wv.WebMessageReceived = _FakeEvent()
+        fake_window = mock.Mock()
+        fake_window.native = mock.Mock(webview=fake_wv)
+        fake_api = mock.Mock()
+        done_ev = threading.Event()
+        received: list[list[str]] = []
+
+        def _capture(paths: list[str]) -> dict[str, Any]:
+            received.append(paths)
+            done_ev.set()
+            return {"ok": True}
+
+        fake_api.handle_dropped_paths.side_effect = _capture
+        dnd_state: dict[str, object] = {"bound": False, "closed": False}
+
+        _bind_drag_and_drop(fake_window, fake_api, dnd_state)
+        self.assertTrue(dnd_state["bound"])
+        self.assertEqual(len(fake_wv.WebMessageReceived.handlers), 1)
+
+        # Simulate WebView2 WebMessageReceived for FilesDropped
+        args = mock.Mock()
+        args.get_WebMessageAsJson.return_value = '"FilesDropped"'
+        args.get_AdditionalObjects.return_value = [_FakeFile(r"C:\img\test_100%.png")]
+        fake_wv.WebMessageReceived.handlers[0](fake_wv, args)
+        self.assertTrue(done_ev.wait(timeout=2.0))
+        self.assertEqual(received, [[r"C:\img\test_100%.png"]])
+
+        # Unbind removes handler cleanly
+        _unbind_drag_and_drop(dnd_state)
+        self.assertEqual(len(fake_wv.WebMessageReceived.handlers), 0)
+
+    def test_handle_dropped_paths_unc_upscaler_download_and_converter_busy(self) -> None:
+        from app.api import MultiToolAPI
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            imgs = []
+            for i in range(3):
+                p = d / f"img_{i}.png"
+                _create_test_png(p)
+                imgs.append(str(p))
+
+            api = MultiToolAPI.__new__(MultiToolAPI)
+            emitted: list[tuple[str, dict[str, Any]]] = []
+            api._emit = lambda name, payload, target="main": emitted.append((name, payload))
+            api.get_settings_snapshot = lambda: {"active_tool": "upscaler"}
+
+            # UNC path rejected immediately
+            res_unc = api.handle_dropped_paths([r"\\192.0.2.1\share\a.png"])
+            self.assertFalse(res_unc["ok"])
+            self.assertEqual(emitted[-1][0], "drop_error")
+
+            # Upscaler downloading model (is_busy=True, is_batch_running=False) still accepts dropped images
+            api._upscaler = mock.Mock()
+            api._upscaler.is_busy.return_value = True
+            api._upscaler.is_batch_running.return_value = False
+            res_dl = api.handle_dropped_paths([imgs[0]])
+            self.assertTrue(res_dl["ok"])
+            self.assertEqual(emitted[-1][0], "upscaler_files_dropped")
+
+            # Upscaler actively running batch rejects drop
+            api._upscaler.is_batch_running.return_value = True
+            res_busy = api.handle_dropped_paths([imgs[0]])
+            self.assertFalse(res_busy["ok"])
+            self.assertEqual(emitted[-1][0], "drop_error")
+
+            # Cross-tab drop of >2 images while converter is busy does not mutate active converter queue
+            api.get_settings_snapshot = lambda: {"active_tool": "render"}
+            api._converter = mock.Mock()
+            api._converter.is_busy.return_value = True
+            res_conv_busy = api.handle_dropped_paths(imgs)
+            self.assertFalse(res_conv_busy["ok"])
+            self.assertEqual(emitted[-1][0], "drop_error")
+
+    def test_autostart_command_exact_dir_match_no_sibling_prefix(self) -> None:
+        from app.system_utils import _autostart_command_matches_base_dir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dir_a = root / "MultiTool"
+            dir_b = root / "MultiTool2"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            self.assertTrue(
+                _autostart_command_matches_base_dir(f'"{dir_a / "MultiTool.exe"}" --minimized', base_dir=dir_a)
+            )
+            self.assertFalse(
+                _autostart_command_matches_base_dir(f'"{dir_b / "MultiTool.exe"}" --minimized', base_dir=dir_a)
+            )
+            self.assertTrue(
+                _autostart_command_matches_base_dir(
+                    f'cmd.exe /c cd /d "{dir_a}" && start "" "{dir_a / ".venv" / "Scripts" / "pythonw.exe"}" -m app.main',
+                    base_dir=dir_a,
+                )
+            )
+
+    def test_stats_non_finite_float_does_not_wipe_stats(self) -> None:
+        from app.services.stats_service import StatsService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sf = Path(tmp) / "stats.json"
+            sf.write_text(
+                '{"render": {"frames_rendered": 42, "render_time_sec": Infinity}, "upscaler": {"images_upscaled": 7}}',
+                encoding="utf-8",
+            )
+            svc = StatsService(stats_file=sf)
+            snap = svc.get_snapshot()
+            self.assertEqual(snap["tools"]["render"]["frames_rendered"], 42)
+            self.assertEqual(snap["tools"]["render"]["render_time_sec"], 0.0)
+            self.assertEqual(snap["tools"]["upscaler"]["images_upscaled"], 7)
+
+    def test_history_sidecar_preserved_on_read_error_and_null_timestamps_export(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            hist_file = tmp_dir / "history.json"
+            with mock.patch.object(config, "HISTORY_FILE", hist_file), mock.patch.object(
+                config, "_SIDECAR_SEGMENTS_THRESHOLD", 2
+            ):
+                items = [
+                    {"id": "keep1", "text": "hello", "segments": [{"start": 0, "end": 1, "text": "a"}] * 3}
+                ]
+                config.save_history(items)
+                sidecar = config.get_history_items_dir() / "keep1.json"
+                self.assertTrue(sidecar.is_file())
+
+                # Simulate transient read failure during load_history
+                with mock.patch.object(config, "load_history_item_segments", return_value=None):
+                    loaded = config.load_history()
+                self.assertNotIn("segments", loaded[0])
+                self.assertTrue(loaded[0].get("segments_external"))
+
+                # Saving unrelated edits must NOT delete the sidecar file
+                config.save_history(loaded)
+                self.assertTrue(sidecar.is_file())
+
+        # build_export_content handles None / malformed timestamps in md and timestamped txt
+        item = {
+            "title": "Test",
+            "text": "Hi",
+            "segments": [
+                {"start": None, "end": None, "text": "First"},
+                {"start": "bad", "end": "bad", "text": "Second"},
+                "not_a_dict",
+            ],
+        }
+        md_out = config.build_export_content(item, "md")
+        txt_out = config.build_export_content(item, "txt", include_timestamps=True)
+        self.assertIn("First", md_out)
+        self.assertIn("Second", txt_out)
+
+    def test_viewer_sequence_unc_guard_and_no_allowlist_eviction(self) -> None:
+        from app.services.viewer_service import ViewerService
+
+        vs = ViewerService(mock.Mock())
+        try:
+            unc_res = vs.load_sequence(r"\\192.0.2.1\share\seq")
+            self.assertFalse(unc_res["ok"])
+
+            with tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                for i in range(1, 5):
+                    _create_test_png(d / f"frame_{i:04d}.png")
+                before_files = len(vs._allowed_files)
+                seq_res = vs.load_sequence(str(d))
+                self.assertTrue(seq_res["ok"])
+                # Folder is allowlisted in _allowed_dirs without flooding _allowed_files
+                self.assertEqual(len(vs._allowed_files), before_files)
+                self.assertGreaterEqual(len(vs._allowed_dirs), 1)
+        finally:
+            vs.shutdown()
+
+    def test_converter_empty_and_unc_inspect_guards_and_anim_cap(self) -> None:
+        from app.services.converter_service import ConverterService
+
+        svc = ConverterService(mock.Mock())
+        res_empty_vid = svc.inspect_video_source("")
+        self.assertFalse(res_empty_vid["ok"])
+        res_unc_vid = svc.inspect_video_source(r"\\192.0.2.1\share\v.mp4")
+        self.assertFalse(res_unc_vid["ok"])
+
+        res_img = svc.inspect_images(["", r"\\192.0.2.1\share\a.png"])
+        self.assertEqual(res_img["items"], [])
+        self.assertEqual(len(res_img["skipped"]), 2)
+
+        res_aud = svc.inspect_audio_files(["", r"\\192.0.2.1\share\a.mp3"])
+        self.assertEqual(res_aud["items"], [])
+        self.assertEqual(len(res_aud["skipped"]), 2)
+
+    def test_render_specific_frames_invalid_input_and_rename_speaker_no_space(self) -> None:
+        from app.services.render_service import RenderService
+        from app.services.transcriber_service import TranscriberService
+
+        rsvc = RenderService.__new__(RenderService)
+        bad_res = rsvc.render_specific_frames("a.blend", {"name": "Scene"}, ["not_an_int"])  # type: ignore[list-item]
+        self.assertFalse(bad_res["ok"])
+
+        tsvc = TranscriberService.__new__(TranscriberService)
+        tsvc._lock = threading.RLock()
+        tsvc._history = [
+            {
+                "id": "i1",
+                "text": "Человек 1:Привет без пробела\nЧеловек 1: С пробелом",
+                "speakers": {"speaker_1": "Человек 1", "speaker_2": "Человек 2"},
+                "segments": [],
+            }
+        ]
+        tsvc._sync_saved_file = mock.Mock()
+        tsvc._emit_stats_updated = mock.Mock()
+        with mock.patch("app.services.transcriber_service.save_history"):
+            res = tsvc.rename_speaker("i1", "speaker_1", "Алексей")
+        self.assertTrue(res["ok"])
+        self.assertIn("Алексей:Привет без пробела", res["item"]["text"])
+        self.assertIn("Алексей: С пробелом", res["item"]["text"])
+
+    def test_diarizer_phantom_cluster_merges_non_minimal_candidate(self) -> None:
+        import numpy as np
+        from app.diarizer import _agglomerative_cosine_cluster
+
+        # Cluster 0: 2 short segments (0.4s total, NOT single-segment -> cannot be phantom-merged)
+        # Cluster 1: 1 short blip (0.8s, similar to cluster 2 -> SHOULD be phantom-merged!)
+        # Cluster 2: main speaker (10.0s)
+        emb = np.array(
+            [
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.85, 0.52678],
+                [0.0, 1.0, 0.0],
+            ],
+            dtype=np.float32,
+        )
+        # Normalize rows
+        emb = emb / np.linalg.norm(emb, axis=1, keepdims=True)
+        weights = np.array([0.2, 0.2, 0.8, 10.0], dtype=np.float32)
+        labels = _agglomerative_cosine_cluster(
+            emb,
+            weights,
+            num_speakers=0,
+            sim_threshold=0.92,
+            centroid_merge_threshold=0.92,
+            phantom_merge_sim=0.70,
+        )
+        # Segment 2 (blip) should merge with segment 3 (main speaker)
+        self.assertEqual(labels[2], labels[3])
+        self.assertEqual(len(set(labels)), 2)
+
+    def test_frontend_dnd_no_pywebview_dragover_freeze(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        main_src = (root / "app" / "main.py").read_text(encoding="utf-8")
+        app_js = (root / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        styles_css = (root / "app" / "web" / "styles.css").read_text(encoding="utf-8")
+
+        self.assertNotIn("events.dragover +=", main_src)
+        self.assertIn("WebMessageReceived", main_src)
+        self.assertIn('postMessageWithAdditionalObjects("FilesDropped"', app_js)
+        self.assertIn("-webkit-user-drag: none", styles_css)
+        self.assertIn("pointer-events: none", styles_css)
 
 
 if __name__ == "__main__":

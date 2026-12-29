@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import subprocess
 import threading
 import time
@@ -22,22 +23,6 @@ from .media_utils import (
 IMAGE_PREVIEW_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 EXTRA_RENDER_EXTS = {".exr", ".mp4", ".mkv", ".mov", ".avi"}
 ALL_RENDER_EXTS = IMAGE_PREVIEW_EXTS | EXTRA_RENDER_EXTS
-
-ALLOWED_REMOTE_SETTINGS = {
-    "override_render_settings",
-    "render_engine",
-    "cycles_device",
-    "use_adaptive_sampling",
-    "adaptive_threshold",
-    "samples",
-    "use_denoising",
-    "denoiser",
-    "resolution_percentage",
-    "output_format",
-    "after_finish",
-    "telegram_notify_each_scene",
-    "telegram_send_preview_on_scene",
-}
 
 ENGINE_LABELS = {
     "keep": "Из проекта",
@@ -70,6 +55,7 @@ AFTER_FINISH_LABELS = {
     "sound": "Звук",
     "open_folder": "Открыть папку",
     "sleep": "Сон ПК",
+    "restart": "Перезагрузка ПК",
     "shutdown": "Выключить ПК",
 }
 
@@ -77,7 +63,8 @@ _VALID_ENGINES = {"keep", "CYCLES", "EEVEE"}
 _VALID_DEVICES = {"keep", "GPU", "CPU"}
 _VALID_DENOISERS = {"AUTO", "OPENIMAGEDENOISE", "OPTIX"}
 _VALID_FORMATS = {"keep", "PNG", "JPEG", "OPEN_EXR", "FFMPEG_MP4"}
-_VALID_AFTER_FINISH = {"none", "sound", "open_folder", "sleep", "shutdown"}
+_VALID_AFTER_FINISH = {"none", "sound", "open_folder", "sleep", "restart", "shutdown"}
+_TOOL_ID_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 _VALID_LANGUAGES = {"auto", "ru", "en"}
 _VALID_WHISPER_DEVICES = {"auto", "cuda", "cpu"}
 _VALID_COMPUTE_TYPES = {"auto", "float16", "int8"}
@@ -85,6 +72,11 @@ _VALID_EXPORT_FORMATS = {"txt", "md", "srt"}
 _VALID_HUD_POSITIONS = {"bottom", "top", "hidden"}
 _VALID_TG_WHISPER_REPLY_MODES = {"text", "text_and_txt", "srt"}
 _VALID_TG_WHISPER_DURING_RENDER = {"ask", "cpu", "defer"}
+_VALID_TG_UPSCALE_MODELS = {"auto", "kandinsky_sr2_w4a8", "4x_ultrasharp", "realesrgan_x4_anime"}
+_VALID_TG_UPSCALE_SCALES = {"2x", "4x"}
+_VALID_TG_UPSCALE_FORMATS = {"PNG", "JPEG", "WEBP"}
+_VALID_TG_UPSCALE_FACES = {"none", "codeformer", "gfpgan_v14"}
+_VALID_TG_UPSCALE_DURING_RENDER = {"ask", "cpu", "defer"}
 
 
 def no_window_flags() -> int:
@@ -163,6 +155,19 @@ def sanitize_settings_patch(
             if key == "active_tool":
                 if val in ("render", "transcriber", "viewer", "converter", "upscaler"):
                     clean[key] = val
+            elif key == "tab_order":
+                if isinstance(val, list):
+                    order: list[str] = []
+                    seen_t: set[str] = set()
+                    for item in val:
+                        tid = str(item or "").strip().lower()
+                        if tid and _TOOL_ID_RE.match(tid) and tid not in seen_t:
+                            seen_t.add(tid)
+                            order.append(tid)
+                        if len(order) >= 32:
+                            break
+                    if order:
+                        clean[key] = order
             elif key == "theme":
                 s = str(val or "").strip()
                 if s:
@@ -206,7 +211,6 @@ def sanitize_settings_patch(
                 "telegram_notify_each_scene",
                 "telegram_notify_on_error",
                 "telegram_remote_enabled",
-                "telegram_miniapp_enabled",
                 "telegram_notify_on_startup",
                 "telegram_send_preview_on_scene",
                 "autostart_windows",
@@ -230,6 +234,7 @@ def sanitize_settings_patch(
                 "tg_whisper_enabled",
                 "tg_whisper_diarize",
                 "tg_whisper_save_history",
+                "tg_upscale_enabled",
             ):
                 clean[key] = _to_bool(val)
             elif key == "render_engine":
@@ -292,6 +297,28 @@ def sanitize_settings_patch(
                 s = str(val or "cpu").strip().lower()
                 if s in _VALID_TG_WHISPER_DURING_RENDER:
                     clean[key] = s
+            elif key == "tg_upscale_model":
+                s = str(val or "auto").strip()
+                if s in _VALID_TG_UPSCALE_MODELS:
+                    clean[key] = s
+            elif key == "tg_upscale_scale":
+                s = str(val or "4x").strip().lower()
+                if s in _VALID_TG_UPSCALE_SCALES:
+                    clean[key] = s
+            elif key == "tg_upscale_format":
+                s = str(val or "PNG").strip().upper()
+                if s == "JPG":
+                    s = "JPEG"
+                if s in _VALID_TG_UPSCALE_FORMATS:
+                    clean[key] = s
+            elif key == "tg_upscale_face_restore":
+                s = str(val or "none").strip().lower()
+                if s in _VALID_TG_UPSCALE_FACES:
+                    clean[key] = s
+            elif key == "tg_upscale_during_render":
+                s = str(val or "ask").strip().lower()
+                if s in _VALID_TG_UPSCALE_DURING_RENDER:
+                    clean[key] = s
             elif key == "mic_device":
                 if val is None or val == "":
                     clean[key] = None
@@ -311,10 +338,6 @@ def sanitize_settings_patch(
                         if len(favs) >= 64:
                             break
                     clean[key] = favs
-            elif key == "cloudflare_tunnel_url":
-                s = str(val if val is not None else "").strip().rstrip("/")
-                if not s or s.lower().startswith("https://"):
-                    clean[key] = s
             elif key == "model":
                 s = str(val if val is not None else "").strip()
                 if s:
@@ -335,7 +358,6 @@ def sanitize_settings_patch(
                 "telegram_bot_token",
                 "telegram_chat_id",
                 "telegram_projects_dir",
-                "cloudflare_tunnel_token",
                 "save_dir",
                 "initial_prompt",
                 "hotkey_combo",
@@ -351,7 +373,7 @@ def sanitize_remote_scenes(
     existing_scenes: list[dict[str, Any]],
     incoming_scenes: list[Any],
 ) -> list[dict[str, Any]] | None:
-    """Safely apply remote (Mini App / Telegram) scene edits without allowing output_dir override."""
+    """Safely apply remote (Telegram) scene edits without allowing output_dir override."""
     if not isinstance(incoming_scenes, list) or not existing_scenes:
         return None
     by_name = {

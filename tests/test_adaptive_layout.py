@@ -114,6 +114,57 @@ class StaticUiIntegrityTests(unittest.TestCase):
             self.assertNotIn("\u2014", text, f"long dash in {path.name}")
             self.assertIsNone(emoji_re.search(text), f"emoji in {path.name}")
 
+    def test_unified_design_system_tokens_and_theme_geometry(self) -> None:
+        required_tokens = (
+            "--space-1: 4px",
+            "--space-1-5: 6px",
+            "--space-2: 8px",
+            "--space-3: 12px",
+            "--space-4: 16px",
+            "--space-6: 24px",
+            "--space-7: 28px",
+            "--space-8: 32px",
+            "--radius-xs: 4px",
+            "--radius-sm: 6px",
+            "--radius-md: 8px",
+            "--radius-lg: 12px",
+            "--ctrl-h-xs: 24px",
+            "--ctrl-h-sm: 28px",
+            "--ctrl-h-md: 32px",
+            "--ctrl-h-lg: 40px",
+            "--text-xs: 11px",
+            "--text-sm: 12px",
+            "--text-base: 13px",
+            "--text-md: 14px",
+            "--text-lg: 16px",
+            "--text-xl: 20px",
+        )
+        for token in required_tokens:
+            self.assertIn(token, self.css, f"missing design token: {token}")
+
+        body_css = re.sub(r":root\s*\{[^}]*\}", "", self.css, count=1, flags=re.S)
+        body_css = re.sub(r"/\*.*?\*/", "", body_css, flags=re.S)
+        self.assertEqual(re.findall(r"border-radius\s*:\s*[^;]*\d+px", body_css), [])
+        self.assertEqual(re.findall(r"font-size\s*:\s*[^;]*\d+(?:\.\d+)?px", body_css), [])
+
+        themes_dir = ROOT / "themes"
+        for theme_path in sorted(themes_dir.glob("*.css")):
+            t_css = re.sub(r"/\*.*?\*/", "", theme_path.read_text(encoding="utf-8"), flags=re.S)
+            self.assertIsNone(
+                re.search(r"--radius-(?:xs|sm|md|lg|pill)\s*:", t_css),
+                f"{theme_path.name} must not override shared radius tokens",
+            )
+            self.assertEqual(
+                re.findall(r"border-radius\s*:\s*[^;]*\d+px", t_css),
+                [],
+                f"{theme_path.name} must not hardcode px border-radius",
+            )
+            self.assertEqual(
+                re.findall(r"(?<![a-zA-Z0-9_-])(?:padding|margin|gap)\s*:\s*[^;]*\d+px", t_css),
+                [],
+                f"{theme_path.name} must not override shared spacing with raw px",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

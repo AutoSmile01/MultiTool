@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import os
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,12 @@ from ..config import (
 )
 from ..render_domain import format_duration_ru, invalidate_preview_cache, scan_scene_frames
 from ..render_engine import RenderQueueRunner, inspect_blend_file
-from ..system_utils import cancel_pc_shutdown, put_pc_to_sleep, schedule_pc_shutdown
+from ..system_utils import (
+    cancel_pc_shutdown,
+    put_pc_to_sleep,
+    schedule_pc_restart,
+    schedule_pc_shutdown,
+)
 from ..telegram_notifier import send_telegram_message
 
 
@@ -40,15 +46,18 @@ class RenderService:
     def __init__(self, host_api: Any) -> None:
         self._api = host_api
         self._lock = threading.RLock()
+        self._power_lock = threading.RLock()
         self._projects: list[dict[str, Any]] = load_projects()
         self._active_project_path: str = (
             str(self._projects[0].get("path") or "") if self._projects else ""
         )
         self._blender_installs_cache: list[dict[str, str]] | None = None
         self._inspecting = False
+        self._starting_render = False
         self._last_project_load_error = ""
         self._shutdown_scheduled = False
         self._scheduled_power_kind = ""
+        self._power_execute_at = 0.0
         self._sleep_timer: threading.Timer | None = None
         self._runner = RenderQueueRunner(self._on_runner_event)
 
@@ -84,6 +93,7 @@ class RenderService:
                     pass
                 self._sleep_timer = None
             self._scheduled_power_kind = ""
+            self._power_execute_at = 0.0
         try:
             self._runner.stop(wait=True)
         except Exception:
@@ -138,16 +148,37 @@ class RenderService:
             return self._last_project_load_error
 
     def is_shutdown_scheduled(self) -> bool:
-        with self._lock:
-            return bool(self._shutdown_scheduled or self._sleep_timer is not None)
+        return bool(self.get_power_state().get("scheduled"))
 
     def get_scheduled_power_kind(self) -> str:
+        return str(self.get_power_state().get("kind") or "")
+
+    def get_power_state(self) -> dict[str, Any]:
+        now = time.time()
         with self._lock:
+            if (
+                self._shutdown_scheduled
+                and self._power_execute_at > 0.0
+                and now > self._power_execute_at + 2.0
+            ):
+                self._shutdown_scheduled = False
+                if self._sleep_timer is None:
+                    self._scheduled_power_kind = ""
+                    self._power_execute_at = 0.0
+            scheduled = bool(self._shutdown_scheduled or self._sleep_timer is not None)
+            kind = ""
             if self._shutdown_scheduled:
-                return "shutdown"
-            if self._sleep_timer is not None:
-                return "sleep"
-            return self._scheduled_power_kind
+                kind = self._scheduled_power_kind or "shutdown"
+            elif self._sleep_timer is not None:
+                kind = "sleep"
+            execute_at = float(self._power_execute_at) if scheduled else 0.0
+            remaining = max(0, int(round(execute_at - now))) if (scheduled and execute_at > 0.0) else 0
+            return {
+                "scheduled": scheduled,
+                "kind": kind,
+                "execute_at": round(execute_at, 3) if execute_at > 0.0 else 0.0,
+                "remaining_sec": remaining,
+            }
 
     def get_render_status(self) -> dict[str, Any]:
         return self._runner.get_status()
@@ -155,79 +186,166 @@ class RenderService:
     # ------------------------------------------------------------------
     # PC Power Actions (Single Source of Truth)
     # ------------------------------------------------------------------
-    def schedule_pc_shutdown_action(self, delay_sec: int = 60) -> dict[str, Any]:
-        res = schedule_pc_shutdown(delay_sec)
-        if res.get("ok"):
+    def _clear_pending_power_locked(self) -> bool:
+        had_sleep = False
+        if self._sleep_timer is not None:
+            try:
+                self._sleep_timer.cancel()
+            except Exception:
+                pass
+            self._sleep_timer = None
+            had_sleep = True
+        had_shut = bool(self._shutdown_scheduled)
+        self._shutdown_scheduled = False
+        self._scheduled_power_kind = ""
+        self._power_execute_at = 0.0
+        return had_sleep or had_shut
+
+    def schedule_pc_power_action(self, action: str, delay_sec: int = 60) -> dict[str, Any]:
+        act = str(action or "").strip().lower()
+        if act not in ("shutdown", "restart", "sleep"):
+            return {"ok": False, "error": "Неизвестное действие питания ПК"}
+        try:
+            raw_delay = int(round(float(delay_sec)))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Некорректное время таймера"}
+
+        if act == "sleep":
+            delay = max(1, min(86400, raw_delay))
+            return self.put_pc_to_sleep_action(delay_sec=float(delay))
+
+        delay = max(5, min(86400, raw_delay))
+        with self._power_lock:
+            # Cancel any previous Windows shutdown/restart or sleep timer so Windows does not return error 1190
             with self._lock:
-                self._shutdown_scheduled = True
-                self._scheduled_power_kind = "shutdown"
-            self._api._emit(
-                "shutdown_state_changed",
-                {
-                    "scheduled": True,
-                    "kind": "shutdown",
-                    "delay_sec": int(res.get("delay_sec", delay_sec)),
-                },
-                target="all",
-            )
-        return res
+                had_prev_shut = bool(self._shutdown_scheduled)
+                had_prev_any = self._clear_pending_power_locked()
+            if had_prev_shut:
+                cancel_pc_shutdown()
 
-    def put_pc_to_sleep_action(self, delay_sec: float = 1.5) -> dict[str, Any]:
-        delay = max(0.2, min(60.0, float(delay_sec)))
-        with self._lock:
-            if self._sleep_timer is not None:
-                try:
-                    self._sleep_timer.cancel()
-                except Exception:
-                    pass
-                self._sleep_timer = None
+            res = schedule_pc_restart(delay) if act == "restart" else schedule_pc_shutdown(delay)
+            if not res.get("ok"):
+                # Retry once after cancelling any external/pre-existing Windows shutdown (error 1190)
+                cancel_pc_shutdown()
+                res = schedule_pc_restart(delay) if act == "restart" else schedule_pc_shutdown(delay)
 
-            def _do_sleep() -> None:
+            if res.get("ok"):
+                actual_delay = int(res.get("delay_sec", delay))
+                exec_at = time.time() + actual_delay
                 with self._lock:
-                    self._sleep_timer = None
-                    if not self._shutdown_scheduled:
-                        self._scheduled_power_kind = ""
+                    self._shutdown_scheduled = True
+                    self._scheduled_power_kind = act
+                    self._power_execute_at = exec_at
+                payload = {
+                    "scheduled": True,
+                    "kind": act,
+                    "delay_sec": actual_delay,
+                    "execute_at": round(exec_at, 3),
+                    "remaining_sec": actual_delay,
+                }
+                self._api._emit("shutdown_state_changed", payload, target="all")
+                return {**res, **payload}
+
+            if had_prev_any:
                 self._api._emit(
                     "shutdown_state_changed",
-                    {"scheduled": False, "kind": ""},
+                    {"scheduled": False, "kind": "", "execute_at": 0.0, "remaining_sec": 0},
                     target="all",
                 )
-                put_pc_to_sleep()
+            return res
 
-            t = threading.Timer(delay, _do_sleep)
-            t.daemon = True
-            self._sleep_timer = t
-            self._scheduled_power_kind = "sleep"
-            t.start()
-        self._api._emit(
-            "shutdown_state_changed",
-            {"scheduled": True, "kind": "sleep", "delay_sec": int(round(delay))},
-            target="all",
-        )
-        return {"ok": True, "message": f"ПК перейдёт в режим сна через {delay:.0f} сек"}
+    def schedule_pc_shutdown_action(self, delay_sec: int = 60) -> dict[str, Any]:
+        return self.schedule_pc_power_action("shutdown", delay_sec)
+
+    def schedule_pc_restart_action(self, delay_sec: int = 60) -> dict[str, Any]:
+        return self.schedule_pc_power_action("restart", delay_sec)
+
+    def put_pc_to_sleep_action(self, delay_sec: float = 1.5) -> dict[str, Any]:
+        delay = max(0.2, min(86400.0, float(delay_sec)))
+        with self._power_lock:
+            with self._lock:
+                had_prev_shut = bool(self._shutdown_scheduled)
+                self._clear_pending_power_locked()
+            if had_prev_shut:
+                cancel_pc_shutdown()
+
+            exec_at = time.time() + delay
+            with self._lock:
+                t_ref: list[threading.Timer | None] = [None]
+
+                def _do_sleep() -> None:
+                    with self._lock:
+                        if self._sleep_timer is not t_ref[0]:
+                            return
+                        self._sleep_timer = None
+                        if not self._shutdown_scheduled:
+                            self._scheduled_power_kind = ""
+                            self._power_execute_at = 0.0
+                    self._api._emit(
+                        "shutdown_state_changed",
+                        {"scheduled": False, "kind": "", "execute_at": 0.0, "remaining_sec": 0},
+                        target="all",
+                    )
+                    put_pc_to_sleep()
+
+                t = threading.Timer(delay, _do_sleep)
+                t.daemon = True
+                t_ref[0] = t
+                self._sleep_timer = t
+                self._scheduled_power_kind = "sleep"
+                self._power_execute_at = exec_at
+                t.start()
+            delay_int = max(1, int(round(delay)))
+            payload = {
+                "scheduled": True,
+                "kind": "sleep",
+                "delay_sec": delay_int,
+                "execute_at": round(exec_at, 3),
+                "remaining_sec": delay_int,
+            }
+            self._api._emit("shutdown_state_changed", payload, target="all")
+            return {
+                "ok": True,
+                "message": f"ПК перейдёт в режим сна через {format_duration_ru(delay)}",
+                **payload,
+            }
 
     def cancel_pc_shutdown_action(self) -> dict[str, Any]:
-        cancelled_sleep = False
-        with self._lock:
-            if self._sleep_timer is not None:
-                try:
-                    self._sleep_timer.cancel()
-                except Exception:
-                    pass
-                self._sleep_timer = None
-                cancelled_sleep = True
-            self._shutdown_scheduled = False
-            self._scheduled_power_kind = ""
-        res = cancel_pc_shutdown()
-        self._api._emit("shutdown_state_changed", {"scheduled": False, "kind": ""}, target="all")
-        if cancelled_sleep and not res.get("ok"):
-            return {"ok": True, "message": "Запланированный сон отменён"}
-        return res
+        with self._power_lock:
+            cancelled_sleep = False
+            had_shut = False
+            with self._lock:
+                if self._sleep_timer is not None:
+                    try:
+                        self._sleep_timer.cancel()
+                    except Exception:
+                        pass
+                    self._sleep_timer = None
+                    cancelled_sleep = True
+                had_shut = bool(self._shutdown_scheduled)
+                self._shutdown_scheduled = False
+                self._scheduled_power_kind = ""
+                self._power_execute_at = 0.0
+            res = cancel_pc_shutdown()
+            self._api._emit(
+                "shutdown_state_changed",
+                {"scheduled": False, "kind": "", "execute_at": 0.0, "remaining_sec": 0},
+                target="all",
+            )
+            if (cancelled_sleep or had_shut or res.get("ok")) and not self._runner.get_status().get("running"):
+                if hasattr(self._api, "_tg_bot") and hasattr(self._api._tg_bot, "on_render_finished"):
+                    try:
+                        self._api._tg_bot.on_render_finished()
+                    except Exception:
+                        pass
+            if cancelled_sleep and not res.get("ok"):
+                return {"ok": True, "message": "Запланированный сон отменён"}
+            return res
 
     # ------------------------------------------------------------------
     # Project Loading & Scene Management
     # ------------------------------------------------------------------
-    def load_blend_project(self, blend_path: str) -> dict[str, Any]:
+    def load_blend_project(self, blend_path: str, *, force_reload: bool = False) -> dict[str, Any]:
         if self._runner.get_status().get("running"):
             return {"ok": False, "error": "Сначала останови текущий рендер"}
 
@@ -246,6 +364,8 @@ class RenderService:
             }
 
         with self._lock:
+            if self._starting_render or self._runner.get_status().get("running"):
+                return {"ok": False, "error": "Сначала останови текущий рендер"}
             if self._inspecting:
                 return {"ok": False, "error": "Уже загружается другой проект, подожди пару секунд"}
             self._inspecting = True
@@ -288,14 +408,27 @@ class RenderService:
                     prev = saved_scenes_map.get(sc_name)
                     default_dir = build_scene_output_dir(base_out, path.stem, sc_name, use_sub)
                     out_dir = str(prev["output_dir"]) if (prev and prev.get("output_dir")) else default_dir
+                    if prev and not force_reload:
+                        try:
+                            f_start = int(prev["frame_start"]) if "frame_start" in prev else int(sc["frame_start"])
+                            f_end = int(prev["frame_end"]) if "frame_end" in prev else int(sc["frame_end"])
+                            f_step = max(1, int(prev["frame_step"])) if "frame_step" in prev else int(sc["frame_step"])
+                        except (TypeError, ValueError):
+                            f_start = sc["frame_start"]
+                            f_end = sc["frame_end"]
+                            f_step = sc["frame_step"]
+                    else:
+                        f_start = sc["frame_start"]
+                        f_end = sc["frame_end"]
+                        f_step = sc["frame_step"]
                     merged_scenes.append(
                         {
                             **sc,
                             "enabled": bool(prev["enabled"]) if prev and "enabled" in prev else True,
                             "output_dir": out_dir,
-                            "frame_start": sc["frame_start"],
-                            "frame_end": sc["frame_end"],
-                            "frame_step": sc["frame_step"],
+                            "frame_start": f_start,
+                            "frame_end": f_end,
+                            "frame_step": f_step,
                         }
                     )
 
@@ -324,6 +457,14 @@ class RenderService:
                     self._last_project_load_error = ""
                     save_projects(self._projects)
                     projects_snap = copy.deepcopy(self._projects)
+
+                if saved_entry is None:
+                    stats_svc = getattr(self._api, "_stats", None)
+                    if stats_svc is not None:
+                        try:
+                            stats_svc.record_render_project()
+                        except Exception:
+                            pass
 
                 invalidate_preview_cache()
                 self._api._emit(
@@ -383,6 +524,32 @@ class RenderService:
         invalidate_preview_cache()
         return {"ok": True, "projects": snap}
 
+    def clear_recent_projects(self) -> dict[str, Any]:
+        is_busy = bool(self._runner.get_status().get("running"))
+        with self._lock:
+            is_busy = is_busy or bool(self._starting_render or self._inspecting)
+            before = len(self._projects)
+            kept_active = False
+            if is_busy and self._active_project_path:
+                active_low = self._active_project_path.lower()
+                self._projects = [
+                    p for p in self._projects if p.get("path", "").lower() == active_low
+                ]
+                kept_active = bool(self._projects)
+            else:
+                self._projects = []
+                self._active_project_path = ""
+            removed = max(0, before - len(self._projects))
+            save_projects(self._projects)
+            snap = copy.deepcopy(self._projects)
+        invalidate_preview_cache()
+        return {
+            "ok": True,
+            "projects": snap,
+            "removed": removed,
+            "kept_active": kept_active,
+        }
+
     def apply_base_folder_to_scenes(
         self, blend_path: str, scenes: list[dict[str, Any]]
     ) -> dict[str, Any]:
@@ -421,6 +588,16 @@ class RenderService:
         partial_frames: bool = False,
     ) -> tuple[Any, Any]:
         def _on_scene_done(info: dict[str, Any]) -> None:
+            stats_svc = getattr(self._api, "_stats", None)
+            if stats_svc is not None:
+                try:
+                    stats_svc.record_render_scene(
+                        frames=int(info.get("frames") or 0),
+                        elapsed_sec=float(info.get("elapsed") or 0.0),
+                        partial=partial_frames,
+                    )
+                except Exception:
+                    pass
             cur_s = self._api.get_settings_snapshot()
             if not cur_s.get("telegram_enabled"):
                 return
@@ -458,18 +635,41 @@ class RenderService:
             stopped = bool(summary.get("stopped"))
             elapsed_str = format_duration_ru(float(summary.get("total_elapsed", 0)))
 
+            stopped_frames = int(summary.get("stopped_frames") or 0)
+            stopped_elapsed = float(summary.get("stopped_elapsed") or 0.0)
+            if stopped_frames > 0:
+                stats_svc = getattr(self._api, "_stats", None)
+                if stats_svc is not None:
+                    try:
+                        stats_svc.record_render_partial_progress(stopped_frames, stopped_elapsed)
+                    except Exception:
+                        pass
+
+            if completed:
+                stats_svc = getattr(self._api, "_stats", None)
+                if stats_svc is not None:
+                    try:
+                        stats_svc.record_render_job(len(completed))
+                    except Exception:
+                        pass
+
             after = str(cur_s.get("after_finish") or "sound")
-            # Do not put PC to sleep or shut down if any scene failed or if this was a partial frame re-render
+            # Do not put PC to sleep, restart or shut down if any scene failed or if this was a partial frame re-render
             all_ok = (not stopped) and bool(completed) and (not failed)
             will_sleep = all_ok and (not partial_frames) and after == "sleep"
+            will_restart = all_ok and (not partial_frames) and after == "restart"
             will_shutdown = all_ok and (not partial_frames) and after == "shutdown"
 
-            # Schedule shutdown BEFORE Telegram so the Cancel button works immediately;
+            # Schedule shutdown/restart BEFORE Telegram so the Cancel button works immediately;
             # for sleep, send Telegram first so the network message is delivered before sleep starts.
             if will_shutdown:
                 shut_res = self.schedule_pc_shutdown_action(60)
                 if not shut_res.get("ok"):
                     will_shutdown = False
+            elif will_restart:
+                rst_res = self.schedule_pc_restart_action(60)
+                if not rst_res.get("ok"):
+                    will_restart = False
             elif not will_sleep and not stopped and completed:
                 if after == "sound" and os.name == "nt":
                     try:
@@ -517,12 +717,15 @@ class RenderService:
                         lines.append("Ошибки:")
                         for item in failed[:5]:
                             lines.append(f"- {item['scene']}: {item['error']}")
-                        if after in ("sleep", "shutdown") and not partial_frames:
+                        if after in ("sleep", "restart", "shutdown") and not partial_frames:
                             lines.append("")
                             lines.append("Питание ПК: автодействие отменено из-за ошибок в очереди.")
                     if will_sleep:
                         lines.append("")
                         lines.append("Действие после рендера: ПК уходит в сон через 15 сек.")
+                    elif will_restart:
+                        lines.append("")
+                        lines.append("Действие после рендера: ПК перезагрузится через 60 сек.")
                     elif will_shutdown:
                         lines.append("")
                         lines.append("Действие после рендера: ПК выключится через 60 сек.")
@@ -531,20 +734,26 @@ class RenderService:
                     if cur_s.get("telegram_remote_enabled", True):
                         reply_markup = self._api._tg_bot.build_queue_done_keyboard(
                             has_completed=bool(completed),
-                            will_shutdown=(will_shutdown or will_sleep),
+                            will_shutdown=(will_shutdown or will_restart or will_sleep),
                         )
+                    if will_sleep:
+                        # Schedule sleep timer BEFORE sending the Telegram Cancel button so immediate clicks cancel cleanly
+                        self.put_pc_to_sleep_action(delay_sec=18.0)
                     tg_res = send_telegram_message(
                         token, chat_id, "\n".join(lines), reply_markup=reply_markup
                     )
                     self._api._emit("telegram_result", tg_res, target="main")
-
-            if will_sleep:
+                elif will_sleep:
+                    self.put_pc_to_sleep_action(delay_sec=15.0)
+            elif will_sleep:
                 self.put_pc_to_sleep_action(delay_sec=15.0)
-            elif hasattr(self._api, "_tg_bot") and hasattr(self._api._tg_bot, "on_render_finished"):
-                try:
-                    self._api._tg_bot.on_render_finished()
-                except Exception:
-                    pass
+
+            if not will_sleep and not will_shutdown and not will_restart:
+                if hasattr(self._api, "_tg_bot") and hasattr(self._api._tg_bot, "on_render_finished"):
+                    try:
+                        self._api._tg_bot.on_render_finished()
+                    except Exception:
+                        pass
 
         return _on_scene_done, _on_queue_done
 
@@ -554,10 +763,6 @@ class RenderService:
         scenes: list[dict[str, Any]],
         render_overrides: dict[str, Any],
     ) -> dict[str, Any]:
-        if self.is_inspecting():
-            return {"ok": False, "error": "Дождись окончания загрузки проекта"}
-        if self._runner.get_status().get("running"):
-            return {"ok": False, "error": "Рендер уже запущен"}
         selected = [s for s in (scenes or []) if s.get("enabled")]
         if not selected:
             return {"ok": False, "error": "Отметь галочкой хотя бы одну сцену"}
@@ -569,54 +774,79 @@ class RenderService:
         if not blender_path or not Path(blender_path).is_file():
             return {"ok": False, "error": "Не указан путь к blender.exe"}
 
+        upscaler = getattr(self._api, "_upscaler", None)
+        if upscaler is not None:
+            up_running_fn = getattr(upscaler, "is_batch_running", None) or getattr(upscaler, "is_busy", None)
+            eff_dev = str(
+                (render_overrides or {}).get("cycles_device")
+                or cur_settings.get("cycles_device")
+                or "keep"
+            ).upper()
+            if callable(up_running_fn) and up_running_fn() and eff_dev != "CPU":
+                return {
+                    "ok": False,
+                    "error": "Сейчас выполняется AI-апскейл на GPU. Дождись его окончания или останови апскейл перед рендером.",
+                }
+
         with self._lock:
-            self._active_project_path = blend_path
-        self.save_project_scenes(blend_path, scenes)
-        if isinstance(render_overrides, dict) and render_overrides:
-            self._api.update_settings(render_overrides)
+            if self._inspecting:
+                return {"ok": False, "error": "Дождись окончания загрузки проекта"}
+            if self._starting_render or self._runner.get_status().get("running"):
+                return {"ok": False, "error": "Рендер уже запущен"}
+            self._starting_render = True
 
-        settings_snap = self._api.get_settings_snapshot()
-        blender_path = str(settings_snap.get("blender_path") or "").strip()
+        try:
+            with self._lock:
+                self._active_project_path = blend_path
+            self.save_project_scenes(blend_path, scenes)
+            if isinstance(render_overrides, dict) and render_overrides:
+                self._api.update_settings(render_overrides)
 
-        if hasattr(self._api, "unload_whisper_if_idle"):
-            try:
-                self._api.unload_whisper_if_idle()
-            except Exception:
-                pass
-        if hasattr(self._api, "unload_upscaler_if_idle"):
-            try:
-                self._api.unload_upscaler_if_idle()
-            except Exception:
-                pass
+            settings_snap = self._api.get_settings_snapshot()
+            blender_path = str(settings_snap.get("blender_path") or "").strip()
 
-        on_scene_done, on_queue_done = self._make_render_callbacks(
-            blend_path, partial_frames=False
-        )
+            if hasattr(self._api, "unload_whisper_if_idle"):
+                try:
+                    self._api.unload_whisper_if_idle()
+                except Exception:
+                    pass
+            if hasattr(self._api, "unload_upscaler_if_idle"):
+                try:
+                    self._api.unload_upscaler_if_idle()
+                except Exception:
+                    pass
 
-        def _before_start() -> None:
-            proj = self.get_active_project()
-            self._api._emit(
-                "render_started",
-                {
-                    "blend_path": blend_path,
-                    "blend_name": Path(blend_path).name,
-                    "project": proj,
-                },
-                target="main",
+            on_scene_done, on_queue_done = self._make_render_callbacks(
+                blend_path, partial_frames=False
             )
-            tray = getattr(self._api, "_tray", None)
-            if tray is not None:
-                tray.update_tooltip(f"MultiTool · Рендер {Path(blend_path).name}")
 
-        return self._runner.start(
-            blender_path=blender_path,
-            blend_path=blend_path,
-            scenes=selected,
-            render_settings=settings_snap,
-            on_before_thread_start=_before_start,
-            on_scene_done=on_scene_done,
-            on_queue_done=on_queue_done,
-        )
+            def _before_start() -> None:
+                proj = self.get_active_project()
+                self._api._emit(
+                    "render_started",
+                    {
+                        "blend_path": blend_path,
+                        "blend_name": Path(blend_path).name,
+                        "project": proj,
+                    },
+                    target="main",
+                )
+                tray = getattr(self._api, "_tray", None)
+                if tray is not None:
+                    tray.update_tooltip(f"MultiTool · Рендер {Path(blend_path).name}")
+
+            return self._runner.start(
+                blender_path=blender_path,
+                blend_path=blend_path,
+                scenes=selected,
+                render_settings=settings_snap,
+                on_before_thread_start=_before_start,
+                on_scene_done=on_scene_done,
+                on_queue_done=on_queue_done,
+            )
+        finally:
+            with self._lock:
+                self._starting_render = False
 
     def toggle_pause(self) -> dict[str, Any]:
         return self._runner.toggle_pause()
@@ -650,11 +880,10 @@ class RenderService:
         frames_list: list[int],
         render_overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if self.is_inspecting():
-            return {"ok": False, "error": "Дождись окончания загрузки проекта"}
-        if self._runner.get_status().get("running"):
-            return {"ok": False, "error": "Рендер уже запущен"}
-        clean_frames = sorted(set(int(f) for f in (frames_list or [])))
+        try:
+            clean_frames = sorted(set(int(f) for f in (frames_list or [])))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Некорректный список кадров для дорендера"}
         if not clean_frames:
             return {"ok": False, "error": "Список кадров для дорендера пуст"}
         if not isinstance(scene_data, dict) or not scene_data.get("name"):
@@ -667,58 +896,83 @@ class RenderService:
         if not blender_path or not Path(blender_path).is_file():
             return {"ok": False, "error": "Не указан путь к blender.exe"}
 
-        if isinstance(render_overrides, dict) and render_overrides:
-            self._api.update_settings(render_overrides)
-
-        settings_snap = self._api.get_settings_snapshot()
-        blender_path = str(settings_snap.get("blender_path") or "").strip()
-
-        if hasattr(self._api, "unload_whisper_if_idle"):
-            try:
-                self._api.unload_whisper_if_idle()
-            except Exception:
-                pass
-        if hasattr(self._api, "unload_upscaler_if_idle"):
-            try:
-                self._api.unload_upscaler_if_idle()
-            except Exception:
-                pass
-
-        scene_job = dict(scene_data)
-        scene_job["enabled"] = True
-        scene_job["frames_list"] = clean_frames
+        upscaler = getattr(self._api, "_upscaler", None)
+        if upscaler is not None:
+            up_running_fn = getattr(upscaler, "is_batch_running", None) or getattr(upscaler, "is_busy", None)
+            eff_dev = str(
+                (render_overrides or {}).get("cycles_device")
+                or cur_settings.get("cycles_device")
+                or "keep"
+            ).upper()
+            if callable(up_running_fn) and up_running_fn() and eff_dev != "CPU":
+                return {
+                    "ok": False,
+                    "error": "Сейчас выполняется AI-апскейл на GPU. Дождись его окончания или останови апскейл перед рендером.",
+                }
 
         with self._lock:
-            self._active_project_path = blend_path
+            if self._inspecting:
+                return {"ok": False, "error": "Дождись окончания загрузки проекта"}
+            if self._starting_render or self._runner.get_status().get("running"):
+                return {"ok": False, "error": "Рендер уже запущен"}
+            self._starting_render = True
 
-        on_scene_done, on_queue_done = self._make_render_callbacks(
-            blend_path, partial_frames=True
-        )
+        try:
+            if isinstance(render_overrides, dict) and render_overrides:
+                self._api.update_settings(render_overrides)
 
-        def _before_start() -> None:
-            proj = self.get_active_project()
-            self._api._emit(
-                "render_started",
-                {
-                    "blend_path": blend_path,
-                    "blend_name": Path(blend_path).name,
-                    "project": proj,
-                    "partial_frames": True,
-                },
-                target="main",
+            settings_snap = self._api.get_settings_snapshot()
+            blender_path = str(settings_snap.get("blender_path") or "").strip()
+
+            if hasattr(self._api, "unload_whisper_if_idle"):
+                try:
+                    self._api.unload_whisper_if_idle()
+                except Exception:
+                    pass
+            if hasattr(self._api, "unload_upscaler_if_idle"):
+                try:
+                    self._api.unload_upscaler_if_idle()
+                except Exception:
+                    pass
+
+            scene_job = dict(scene_data)
+            scene_job["enabled"] = True
+            scene_job["frames_list"] = clean_frames
+
+            with self._lock:
+                self._active_project_path = blend_path
+
+            on_scene_done, on_queue_done = self._make_render_callbacks(
+                blend_path, partial_frames=True
             )
-            tray = getattr(self._api, "_tray", None)
-            if tray is not None:
-                tray.update_tooltip(
-                    f"MultiTool · Дорендер {scene_job['name']} ({len(clean_frames)} к.)"
-                )
 
-        return self._runner.start(
-            blender_path=blender_path,
-            blend_path=blend_path,
-            scenes=[scene_job],
-            render_settings=settings_snap,
-            on_before_thread_start=_before_start,
-            on_scene_done=on_scene_done,
-            on_queue_done=on_queue_done,
-        )
+            def _before_start() -> None:
+                proj = self.get_active_project()
+                self._api._emit(
+                    "render_started",
+                    {
+                        "blend_path": blend_path,
+                        "blend_name": Path(blend_path).name,
+                        "project": proj,
+                        "partial_frames": True,
+                    },
+                    target="main",
+                )
+                tray = getattr(self._api, "_tray", None)
+                if tray is not None:
+                    tray.update_tooltip(
+                        f"MultiTool · Дорендер {scene_job['name']} ({len(clean_frames)} к.)"
+                    )
+
+            return self._runner.start(
+                blender_path=blender_path,
+                blend_path=blend_path,
+                scenes=[scene_job],
+                render_settings=settings_snap,
+                on_before_thread_start=_before_start,
+                on_scene_done=on_scene_done,
+                on_queue_done=on_queue_done,
+            )
+        finally:
+            with self._lock:
+                self._starting_render = False

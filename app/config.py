@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import ctypes
 import json
 import os
@@ -26,10 +27,20 @@ SETTINGS_FILE = DATA_DIR / "settings.json"
 PROJECTS_FILE = DATA_DIR / "projects.json"
 HISTORY_FILE = DATA_DIR / "history.json"
 BLENDER_CACHE_FILE = DATA_DIR / "blender_cache.json"
+STATS_FILE = DATA_DIR / "stats.json"
+
+DEFAULT_TOOL_ORDER: tuple[str, ...] = (
+    "render",
+    "transcriber",
+    "viewer",
+    "converter",
+    "upscaler",
+)
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     # Navigation & Appearance (shared)
     "active_tool": "render",  # render | transcriber | viewer | converter | upscaler
+    "tab_order": list(DEFAULT_TOOL_ORDER),
     "theme": "deep-slate",
     "accent_color": None,
     "accent_shade": 500,
@@ -68,13 +79,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "telegram_notify_each_scene": False,
     "telegram_notify_on_error": True,
     "telegram_remote_enabled": True,
-    "telegram_miniapp_enabled": True,
     "telegram_notify_on_startup": False,
     "telegram_send_preview_on_scene": False,
     "telegram_projects_dir": "",
     # System & Tray
     "autostart_windows": False,
-    "start_minimized_to_tray": True,
+    "start_minimized_to_tray": False,
     "close_to_tray": False,
     # Voice Transcriber
     "save_dir": str(DEFAULT_TRANSCRIPTS_DIR),
@@ -115,11 +125,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tg_whisper_save_history": True,
     "tg_whisper_reply_mode": "text",  # text | text_and_txt | srt
     "tg_whisper_during_render": "cpu",  # ask | cpu | defer
+    # Telegram Image Upscale
+    "tg_upscale_enabled": True,
+    "tg_upscale_model": "auto",  # auto | kandinsky_sr2_w4a8 | 4x_ultrasharp | realesrgan_x4_anime
+    "tg_upscale_scale": "4x",  # 2x | 4x
+    "tg_upscale_format": "PNG",  # PNG | JPEG | WEBP
+    "tg_upscale_face_restore": "none",  # none | codeformer | gfpgan_v14
+    "tg_upscale_during_render": "ask",  # ask | cpu | defer
     # Converter
-    "converter_favorite_presets": ["img_webp85", "vid_mp4_h264", "aud_mp3_320"],
-    # Optional Cloudflare Named Tunnel (bypasses Quick Tunnel 429 rate limits)
-    "cloudflare_tunnel_token": "",
-    "cloudflare_tunnel_url": "",
+    "converter_favorite_presets": ["webp85", "mp4_h264", "aud_mp3_320"],
 }
 
 MAX_HISTORY_ITEMS = 300
@@ -455,7 +469,7 @@ def detect_blender_installations() -> list[dict[str, str]]:
 # ------------------------------------------------------------------
 def load_settings(*, detect_blender: bool = True) -> dict[str, Any]:
     ensure_directories()
-    settings = dict(DEFAULT_SETTINGS)
+    settings = copy.deepcopy(DEFAULT_SETTINGS)
     stored: dict[str, Any] = {}
     migrated = False
     if SETTINGS_FILE.exists():
@@ -464,7 +478,15 @@ def load_settings(*, detect_blender: bool = True) -> dict[str, Any]:
                 loaded = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 stored = loaded
-                settings.update(stored)
+                try:
+                    from .render_domain import sanitize_settings_patch
+
+                    clean_loaded = sanitize_settings_patch(stored)
+                except Exception:
+                    clean_loaded = stored
+                settings.update(clean_loaded)
+                if any(k in DEFAULT_SETTINGS and k not in clean_loaded for k in stored):
+                    migrated = True
         except json.JSONDecodeError:
             try:
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -566,7 +588,7 @@ def resolve_effective_dir(configured_path: str | None, fallback: Path) -> Path:
 
 def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
     ensure_directories()
-    merged = dict(DEFAULT_SETTINGS)
+    merged = copy.deepcopy(DEFAULT_SETTINGS)
     merged.update(settings)
     _write_json_atomic(SETTINGS_FILE, merged)
     return merged
@@ -626,19 +648,19 @@ def save_history_item_segments(item_id: str, segments: list[dict[str, Any]]) -> 
     write_json_atomic(seg_path, segments, compact=True, do_fsync=True)
 
 
-def load_history_item_segments(item_id: str) -> list[dict[str, Any]]:
+def load_history_item_segments(item_id: str) -> list[dict[str, Any]] | None:
     safe_id = _safe_history_item_id(item_id)
     if not safe_id:
-        return []
+        return None
     seg_path = get_history_items_dir() / f"{safe_id}.json"
     if not seg_path.is_file():
-        return []
+        return None
     try:
         with _JSON_WRITE_LOCK:
             data = json.loads(seg_path.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
+        return data if isinstance(data, list) else None
     except Exception:
-        return []
+        return None
 
 
 def delete_history_item_segments(item_id: str) -> None:
@@ -657,7 +679,9 @@ def load_history() -> list[dict[str, Any]]:
     items = _load_json_list_safe(HISTORY_FILE)
     for item in items:
         if isinstance(item, dict) and item.get("segments_external") and "segments" not in item:
-            item["segments"] = load_history_item_segments(str(item.get("id") or ""))
+            loaded_segs = load_history_item_segments(str(item.get("id") or ""))
+            if loaded_segs is not None:
+                item["segments"] = loaded_segs
     return items
 
 
@@ -671,7 +695,7 @@ def save_history(
         for evicted in items[MAX_HISTORY_ITEMS:]:
             if isinstance(evicted, dict) and evicted.get("id"):
                 delete_history_item_segments(str(evicted["id"]))
-        items = items[:MAX_HISTORY_ITEMS]
+        del items[MAX_HISTORY_ITEMS:]
 
     index_items: list[dict[str, Any]] = []
     for item in items:
@@ -688,6 +712,9 @@ def save_history(
             index_items.append(slim)
         else:
             if item.get("segments_external") and isinstance(segs, list):
+                if item_id:
+                    delete_history_item_segments(item_id)
+                item.pop("segments_external", None)
                 clean_item = {k: v for k, v in item.items() if k != "segments_external"}
                 index_items.append(clean_item)
             else:
@@ -772,10 +799,27 @@ def build_export_content(
     text = (item.get("text") or "").strip()
     segments = item.get("segments") or []
     speakers = item.get("speakers") or {}
-    seg_spks = list(dict.fromkeys(s.get("speaker") for s in segments if s.get("speaker")))
+    seg_spks = list(
+        dict.fromkeys(s.get("speaker") for s in segments if isinstance(s, dict) and s.get("speaker"))
+    )
     show_spk = bool(speakers) and (
         len(seg_spks) >= 2 or len(speakers) >= 2 or has_custom_speaker_names(speakers)
     )
+
+    def _parse_seg_times(seg: dict[str, Any]) -> tuple[float, float]:
+        raw_start = seg.get("start")
+        raw_end = seg.get("end")
+        try:
+            s_val = max(0.0, float(raw_start)) if raw_start is not None else 0.0
+        except (TypeError, ValueError):
+            s_val = 0.0
+        try:
+            e_val = float(raw_end) if raw_end is not None else (s_val + 0.5)
+        except (TypeError, ValueError):
+            e_val = s_val + 0.5
+        if e_val <= s_val:
+            e_val = s_val + 0.1
+        return s_val, e_val
 
     if fmt == "srt":
         if not segments:
@@ -792,18 +836,7 @@ def build_export_content(
             seg_text = (seg.get("text") or "").strip()
             if not seg_text:
                 continue
-            raw_start = seg.get("start")
-            raw_end = seg.get("end")
-            try:
-                s_val = max(0.0, float(raw_start)) if raw_start is not None else 0.0
-            except (TypeError, ValueError):
-                s_val = 0.0
-            try:
-                e_val = float(raw_end) if raw_end is not None else (s_val + 0.5)
-            except (TypeError, ValueError):
-                e_val = s_val + 0.5
-            if e_val <= s_val:
-                e_val = s_val + 0.1
+            s_val, e_val = _parse_seg_times(seg)
             start = format_timestamp_srt(s_val)
             end = format_timestamp_srt(e_val)
             spk_id = seg.get("speaker")
@@ -829,8 +862,11 @@ def build_export_content(
         if segments:
             parts.extend(["", "## Таймкоды", ""])
             for seg in segments:
-                ts_start = format_timestamp_short(float(seg.get("start", 0.0)))
-                ts_end = format_timestamp_short(float(seg.get("end", 0.0)))
+                if not isinstance(seg, dict):
+                    continue
+                s_val, e_val = _parse_seg_times(seg)
+                ts_start = format_timestamp_short(s_val)
+                ts_end = format_timestamp_short(e_val)
                 spk_id = seg.get("speaker")
                 spk_prefix = (
                     f"**{speakers[spk_id]}:** "
@@ -845,11 +881,14 @@ def build_export_content(
     if include_timestamps and segments:
         ts_lines: list[str] = []
         for seg in segments:
+            if not isinstance(seg, dict):
+                continue
             seg_text = (seg.get("text") or "").strip()
             if not seg_text:
                 continue
-            ts_start = format_timestamp_short(float(seg.get("start", 0.0)))
-            ts_end = format_timestamp_short(float(seg.get("end", 0.0)))
+            s_val, e_val = _parse_seg_times(seg)
+            ts_start = format_timestamp_short(s_val)
+            ts_end = format_timestamp_short(e_val)
             spk_id = seg.get("speaker")
             if show_spk and spk_id and spk_id in speakers:
                 ts_lines.append(f"[{ts_start} - {ts_end}] {speakers[spk_id]}: {seg_text}")

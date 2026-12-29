@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -25,6 +26,7 @@ from ..media_utils import (
     load_image_pil,
     probe_image_metadata,
 )
+from ..system_utils import is_unc_path
 
 BG_MODEL_NAME = "u2netp"
 BG_MODEL_FILENAME = "u2netp.onnx"
@@ -402,8 +404,8 @@ class ConverterService:
         self._audio_cancel = threading.Event()
         self._audio_thread: threading.Thread | None = None
 
-        # ONNX model download state
-        self._model_downloading = False
+        # ONNX model download state (counter handles concurrent download_bg_model + batch auto-download)
+        self._model_dl_active_count = 0
         self._model_cancel = threading.Event()
         self._active_model_cancels: list[threading.Event] = []
         self._model_thread: threading.Thread | None = None
@@ -426,7 +428,7 @@ class ConverterService:
                 self._batch_running
                 or self._video_running
                 or self._audio_running
-                or self._model_downloading
+                or self._model_dl_active_count > 0
             )
 
     # ------------------------------------------------------------------
@@ -442,7 +444,7 @@ class ConverterService:
         except OSError:
             pass
         with self._lock:
-            downloading = self._model_downloading
+            downloading = self._model_dl_active_count > 0
         return {
             "model_name": BG_MODEL_NAME,
             "filename": BG_MODEL_FILENAME,
@@ -531,9 +533,9 @@ class ConverterService:
         if st["installed"]:
             return {"ok": True, "already_installed": True, "status": st}
         with self._lock:
-            if self._model_downloading:
+            if self._model_dl_active_count > 0:
                 return {"ok": True, "downloading": True}
-            self._model_downloading = True
+            self._model_dl_active_count += 1
             self._model_cancel = threading.Event()
             ev = self._model_cancel
 
@@ -551,7 +553,7 @@ class ConverterService:
                 res = {"ok": False, "error": str(exc)}
             finally:
                 with self._lock:
-                    self._model_downloading = False
+                    self._model_dl_active_count = max(0, self._model_dl_active_count - 1)
 
             # Emit final status AFTER _model_downloading is reset so UI receives downloading=False
             final_status = self.get_bg_model_status()
@@ -655,9 +657,13 @@ class ConverterService:
         skipped: list[str] = []
         viewer = self._viewer()
         for raw in paths or []:
-            p = Path(str(raw).strip())
+            raw_s = str(raw or "").strip()
+            if not raw_s or is_unc_path(raw_s):
+                skipped.append(raw_s or "(пустой путь)")
+                continue
+            p = Path(raw_s)
             if not p.is_file() or p.suffix.lower() not in IMAGE_EXTENSIONS:
-                skipped.append(str(raw))
+                skipped.append(raw_s)
                 continue
             try:
                 meta = probe_image_metadata(p)
@@ -670,7 +676,15 @@ class ConverterService:
         return {"ok": True, "items": items, "skipped": skipped}
 
     def extract_palette(self, image_path: str, color_count: int = 6) -> dict[str, Any]:
-        return extract_color_palette(image_path, color_count=color_count)
+        res = extract_color_palette(image_path, color_count=color_count)
+        if res.get("ok"):
+            stats_svc = getattr(self._api, "_stats", None)
+            if stats_svc is not None:
+                try:
+                    stats_svc.record_converter_palette()
+                except Exception:
+                    pass
+        return res
 
     # ------------------------------------------------------------------
     # Batch Image Conversion
@@ -684,14 +698,18 @@ class ConverterService:
         if not clean_files:
             return {"ok": False, "error": "Добавь хотя бы одно изображение в очередь"}
 
+        opts = dict(options or {})
+        output_mode_pre = str(opts.get("output_mode") or "same_dir")
+        custom_dir_pre = str(opts.get("output_dir") or "").strip()
+        if output_mode_pre == "custom_dir" and not custom_dir_pre:
+            return {"ok": False, "error": "Выбери папку вывода"}
+
         with self._lock:
             if self._batch_running:
                 return {"ok": False, "error": "Пакетная конвертация уже выполняется"}
             self._batch_running = True
             self._batch_cancel = threading.Event()
             cancel_ev = self._batch_cancel
-
-        opts = dict(options or {})
 
         def _worker() -> None:
             completed = 0
@@ -729,7 +747,7 @@ class ConverterService:
 
                 if remove_bg and not self.get_bg_model_status()["installed"]:
                     with self._lock:
-                        self._model_downloading = True
+                        self._model_dl_active_count += 1
                     self._api._emit(
                         "converter_model_progress",
                         {
@@ -765,7 +783,7 @@ class ConverterService:
                         )
                     finally:
                         with self._lock:
-                            self._model_downloading = False
+                            self._model_dl_active_count = max(0, self._model_dl_active_count - 1)
 
                     self._api._emit(
                         "converter_model_progress",
@@ -830,7 +848,7 @@ class ConverterService:
                         out_dir.mkdir(parents=True, exist_ok=True)
                         last_out_dir = str(out_dir)
 
-                        clean_suffix = sanitize_filename(suffix) if suffix.strip() else ""
+                        clean_suffix = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", suffix).strip().strip(".")
                         if suffix.startswith("_") and clean_suffix and not clean_suffix.startswith("_"):
                             clean_suffix = f"_{clean_suffix}"
                         out_name = f"{src.stem}{clean_suffix}{ext}"
@@ -899,6 +917,23 @@ class ConverterService:
                 with self._lock:
                     self._batch_running = False
 
+            if completed > 0:
+                stats_svc = getattr(self._api, "_stats", None)
+                if stats_svc is not None:
+                    try:
+                        total_out_bytes = sum(
+                            int(r.get("size_bytes") or 0)
+                            for r in results
+                            if r.get("status") == "done"
+                        )
+                        stats_svc.record_converter_images(
+                            completed,
+                            bg_removed=completed if remove_bg else 0,
+                            output_bytes=total_out_bytes,
+                        )
+                    except Exception:
+                        pass
+
             done_payload: dict[str, Any] = {
                 "ok": (not cancelled and failed == 0 and not fatal_error),
                 "cancelled": cancelled,
@@ -930,9 +965,13 @@ class ConverterService:
         viewer = self._viewer()
         allowed = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
         for raw in paths or []:
-            p = Path(str(raw).strip())
+            raw_s = str(raw or "").strip()
+            if not raw_s or is_unc_path(raw_s):
+                skipped.append(raw_s or "(пустой путь)")
+                continue
+            p = Path(raw_s)
             if not p.is_file() or p.suffix.lower() not in allowed:
-                skipped.append(str(raw))
+                skipped.append(raw_s)
                 continue
             try:
                 with av.open(str(p)) as container:
@@ -1126,14 +1165,18 @@ class ConverterService:
         if not clean_files:
             return {"ok": False, "error": "Добавь хотя бы один аудио- или видеофайл"}
 
+        opts = dict(options or {})
+        output_mode_pre = str(opts.get("output_mode") or "same_dir")
+        custom_dir_pre = str(opts.get("output_dir") or "").strip()
+        if output_mode_pre == "custom_dir" and not custom_dir_pre:
+            return {"ok": False, "error": "Выбери папку вывода"}
+
         with self._lock:
             if self._audio_running:
                 return {"ok": False, "error": "Конвертация аудио уже выполняется"}
             self._audio_running = True
             self._audio_cancel = threading.Event()
             cancel_ev = self._audio_cancel
-
-        opts = dict(options or {})
 
         def _worker() -> None:
             completed = 0
@@ -1187,7 +1230,7 @@ class ConverterService:
                         out_dir.mkdir(parents=True, exist_ok=True)
                         last_out_dir = str(out_dir)
 
-                        clean_suffix = sanitize_filename(suffix) if suffix.strip() else ""
+                        clean_suffix = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", suffix).strip().strip(".")
                         if suffix.startswith("_") and clean_suffix and not clean_suffix.startswith("_"):
                             clean_suffix = f"_{clean_suffix}"
                         candidate = out_dir / f"{src.stem}{clean_suffix}{ext}"
@@ -1274,6 +1317,22 @@ class ConverterService:
                 with self._lock:
                     self._audio_running = False
 
+            if completed > 0:
+                stats_svc = getattr(self._api, "_stats", None)
+                if stats_svc is not None:
+                    try:
+                        total_out_bytes = sum(
+                            int(r.get("size_bytes") or 0)
+                            for r in results
+                            if r.get("status") == "done"
+                        )
+                        stats_svc.record_converter_audio(
+                            completed,
+                            output_bytes=total_out_bytes,
+                        )
+                    except Exception:
+                        pass
+
             done_payload: dict[str, Any] = {
                 "ok": (not cancelled and failed == 0 and not fatal_error),
                 "cancelled": cancelled,
@@ -1300,7 +1359,12 @@ class ConverterService:
     # Video & Sequence Source Inspection
     # ------------------------------------------------------------------
     def inspect_video_source(self, path_or_dir: str) -> dict[str, Any]:
-        p = Path(str(path_or_dir or "").strip())
+        raw_s = str(path_or_dir or "").strip()
+        if not raw_s:
+            return {"ok": False, "error": "Путь не указан"}
+        if is_unc_path(raw_s):
+            return {"ok": False, "error": "Сетевые UNC-пути не поддерживаются"}
+        p = Path(raw_s)
         if not p.exists():
             return {"ok": False, "error": f"Путь не найден: {path_or_dir}"}
 
@@ -1474,6 +1538,17 @@ class ConverterService:
             finally:
                 with self._lock:
                     self._video_running = False
+            if res.get("ok"):
+                stats_svc = getattr(self._api, "_stats", None)
+                if stats_svc is not None:
+                    try:
+                        stats_svc.record_converter_video(
+                            output_bytes=int(res.get("size_bytes") or 0),
+                            elapsed_sec=float(res.get("elapsed") or (time.monotonic() - t0)),
+                            is_audio=bool(res.get("is_audio")),
+                        )
+                    except Exception:
+                        pass
             self._api._emit("converter_video_done", res)
 
         self._video_thread = threading.Thread(
@@ -1715,6 +1790,9 @@ class ConverterService:
         label = "WebP" if is_webp else "GIF"
 
         frames_out: list[Image.Image] = []
+        buffered_bytes = 0
+        max_anim_frames = 600
+        max_anim_ram_bytes = 512 * 1024 * 1024  # 512 MB cap to prevent OOM on long HD videos
         next_pick = 0.0
         idx = 0
         self._emit_video_progress(0, max(1, total_src), f"Подготовка кадров для {label}...", t0)
@@ -1729,6 +1807,17 @@ class ConverterService:
                     if anim_width > 0 and w > anim_width:
                         nh = max(1, int(round(h * (anim_width / float(w)))))
                         img = img.resize((anim_width, nh), Image.Resampling.LANCZOS)
+                        w, h = img.size
+                    bpp = 4 if is_webp else 1
+                    est_frame_bytes = int(w) * int(h) * bpp
+                    if len(frames_out) >= max_anim_frames or (buffered_bytes + est_frame_bytes) > max_anim_ram_bytes:
+                        return {
+                            "ok": False,
+                            "error": (
+                                f"Анимация {label} превышает лимит памяти (макс. {max_anim_frames} кадров / 512 МБ RAM). "
+                                "Уменьши ширину кадра или FPS, либо выбери видеоформат MP4/WebM."
+                            ),
+                        }
                     if is_webp:
                         frames_out.append(img.convert("RGBA"))
                     else:
@@ -1739,6 +1828,7 @@ class ConverterService:
                             dither=Image.Dither.FLOYDSTEINBERG,
                         )
                         frames_out.append(pal)
+                    buffered_bytes += est_frame_bytes
                 idx += 1
                 if idx % 4 == 0 or (total_src > 0 and idx == total_src):
                     self._emit_video_progress(
@@ -1754,27 +1844,35 @@ class ConverterService:
             return {"ok": False, "error": f"Не найдено кадров для создания {label}"}
 
         duration_ms = max(20, int(round(1000.0 / float(anim_fps))))
-        if is_webp:
-            frames_out[0].save(
-                out_path,
-                format="WEBP",
-                save_all=True,
-                append_images=frames_out[1:],
-                duration=duration_ms,
-                loop=0,
-                quality=85,
-                method=4,
-            )
-        else:
-            frames_out[0].save(
-                out_path,
-                format="GIF",
-                save_all=True,
-                append_images=frames_out[1:],
-                optimize=True,
-                duration=duration_ms,
-                loop=0,
-            )
+        try:
+            if is_webp:
+                frames_out[0].save(
+                    out_path,
+                    format="WEBP",
+                    save_all=True,
+                    append_images=frames_out[1:],
+                    duration=duration_ms,
+                    loop=0,
+                    quality=85,
+                    method=4,
+                )
+            else:
+                frames_out[0].save(
+                    out_path,
+                    format="GIF",
+                    save_all=True,
+                    append_images=frames_out[1:],
+                    optimize=True,
+                    duration=duration_ms,
+                    loop=0,
+                )
+        finally:
+            for fr in frames_out:
+                try:
+                    fr.close()
+                except Exception:
+                    pass
+            frames_out.clear()
         sz = out_path.stat().st_size
         viewer = self._viewer()
         return {
@@ -1810,10 +1908,11 @@ class ConverterService:
         t0: float,
     ) -> dict[str, Any]:
         total_src, src_fps, gen = self._iter_source_pil_frames(source_path, source_type, tone_map)
+        safe_src_fps = src_fps if (1.0 <= float(src_fps or 0.0) <= 240.0) else float(fps)
         out_fps_frac = (
             Fraction(int(fps), 1)
             if source_type == "sequence"
-            else Fraction(src_fps if src_fps > 0 else float(fps)).limit_denominator(1001)
+            else Fraction(safe_src_fps).limit_denominator(1001)
         )
         out_fps_float = float(out_fps_frac)
         est_duration = max(
@@ -1936,46 +2035,73 @@ class ConverterService:
                     v_ctx.height = target_h
                     v_ctx.pix_fmt = pix_fmt
 
+                    target_v_bps = 0
+                    if use_target_size and codec_name in (
+                        "libx264",
+                        "libx265",
+                        "libsvtav1",
+                        "libvpx-vp9",
+                        "mpeg4",
+                    ):
+                        total_bits = target_size_mb * 8.0 * 1024.0 * 1024.0 * 0.92
+                        target_v_bps = max(150_000, int((total_bits / est_duration) - audio_bitrate))
+
                     if codec_name == "libx264":
-                        if use_target_size and preset == "mp4_h264":
-                            total_bits = target_size_mb * 8.0 * 1024.0 * 1024.0 * 0.92
-                            v_bps = max(200_000, int((total_bits / est_duration) - audio_bitrate))
-                            v_ctx.bit_rate = v_bps
+                        if target_v_bps > 0:
+                            v_ctx.bit_rate = target_v_bps
                             v_ctx.options = {
                                 "preset": "medium",
-                                "maxrate": str(int(v_bps * 1.2)),
-                                "bufsize": str(int(v_bps * 2.0)),
+                                "maxrate": str(int(target_v_bps * 1.2)),
+                                "bufsize": str(int(target_v_bps * 2.0)),
                             }
                         else:
                             v_ctx.options = {"crf": str(crf), "preset": "medium"}
                     elif codec_name == "libx265":
-                        hevc_crf = max(14, min(42, crf + 4))
-                        v_ctx.options = {"crf": str(hevc_crf), "preset": "medium"}
+                        if target_v_bps > 0:
+                            v_ctx.bit_rate = target_v_bps
+                            v_ctx.options = {"preset": "medium"}
+                        else:
+                            hevc_crf = max(14, min(42, crf + 4))
+                            v_ctx.options = {"crf": str(hevc_crf), "preset": "medium"}
                         if preset == "mp4_h265":
                             try:
                                 v_ctx.codec_tag = "hvc1"
                             except Exception:
                                 pass
                     elif codec_name == "libsvtav1":
-                        av1_crf = max(18, min(50, crf + 10))
-                        v_ctx.options = {"crf": str(av1_crf), "preset": "8"}
+                        if target_v_bps > 0:
+                            v_ctx.bit_rate = target_v_bps
+                            v_ctx.options = {"preset": "8"}
+                        else:
+                            av1_crf = max(18, min(50, crf + 10))
+                            v_ctx.options = {"crf": str(av1_crf), "preset": "8"}
                     elif preset == "prores_422_hq":
                         v_ctx.options = {"profile": "3", "vendor": "apl0"}
                     elif preset == "prores_4444":
                         v_ctx.options = {"profile": "4", "alpha_bits": "16", "vendor": "apl0"}
                     elif preset == "webm_vp9":
-                        vp9_opts = {
-                            "crf": str(max(15, min(45, crf + 8))),
-                            "b": "0",
-                            "deadline": "good",
-                            "cpu-used": "4",
-                        }
+                        if target_v_bps > 0:
+                            v_ctx.bit_rate = target_v_bps
+                            vp9_opts = {
+                                "deadline": "good",
+                                "cpu-used": "4",
+                            }
+                        else:
+                            vp9_opts = {
+                                "crf": str(max(15, min(45, crf + 8))),
+                                "b": "0",
+                                "deadline": "good",
+                                "cpu-used": "4",
+                            }
                         if want_alpha:
                             vp9_opts["auto-alt-ref"] = "0"
                         v_ctx.options = vp9_opts
                     elif codec_name == "mpeg4":
-                        bps = max(500_000, int(6_000_000 * (22.0 / max(10.0, float(crf)))))
-                        v_ctx.bit_rate = bps
+                        if target_v_bps > 0:
+                            v_ctx.bit_rate = target_v_bps
+                        else:
+                            bps = max(500_000, int(6_000_000 * (22.0 / max(10.0, float(crf)))))
+                            v_ctx.bit_rate = bps
 
                     if has_audio:
                         if preset in ("prores_422_hq", "prores_4444"):

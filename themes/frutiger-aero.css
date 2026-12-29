@@ -31,11 +31,6 @@
   --warning: #b45309;
   --warning-soft: rgba(180, 83, 9, 0.16);
 
-  --radius-sm: 9px;
-  --radius-md: 14px;
-  --radius-lg: 18px;
-  --radius-pill: 999px;
-
   --shadow-modal: 0 0 0 1px rgba(4, 72, 132, 0.44), 0 18px 40px rgba(2, 44, 92, 0.32);
   --wave-color: #16a34a;
   --wave-idle: rgba(6, 52, 92, 0.24);
@@ -115,8 +110,7 @@
 }
 
 .sidebar {
-  backdrop-filter: blur(16px) saturate(165%);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(215, 244, 255, 0.58) 100%);
+  background: linear-gradient(180deg, rgba(244, 251, 255, 0.88) 0%, rgba(215, 244, 255, 0.84) 100%);
   border-right: 1px solid rgba(255, 255, 255, 0.88);
   box-shadow: 1px 0 0 rgba(4, 72, 132, 0.28);
 }
@@ -157,8 +151,7 @@
 }
 
 .transcript-surface {
-  backdrop-filter: blur(16px) saturate(160%);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(238, 250, 255, 0.86) 55%, rgba(224, 245, 255, 0.9) 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(238, 250, 255, 0.92) 55%, rgba(224, 245, 255, 0.94) 100%);
   border: 1px solid rgba(255, 255, 255, 0.98);
   box-shadow:
     0 0 0 1px rgba(4, 72, 132, 0.34),
@@ -173,18 +166,17 @@
 }
 
 .sheet-status-row {
-  padding: 6px 14px;
-  margin-top: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.68);
-  backdrop-filter: blur(10px);
+  padding: var(--space-1-5) var(--space-3);
+  margin-top: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.84);
   color: #042c4c;
   font-weight: 500;
 }
 
 .floating-dock {
-  backdrop-filter: blur(18px) saturate(165%);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(226, 246, 255, 0.88) 48%, rgba(190, 232, 255, 0.9) 50%, rgba(226, 247, 255, 0.94) 100%);
+  backdrop-filter: blur(8px);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(226, 246, 255, 0.92) 48%, rgba(190, 232, 255, 0.92) 50%, rgba(226, 247, 255, 0.95) 100%);
   border: 1px solid rgba(255, 255, 255, 0.98);
   box-shadow:
     0 0 0 1px rgba(4, 72, 132, 0.42),

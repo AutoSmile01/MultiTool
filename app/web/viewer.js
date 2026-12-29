@@ -145,9 +145,12 @@
     const key = `${vState.slotA?.meta?.path || ""}|${vState.slotB?.meta?.path || ""}|${vState.channel}|${vState.toneMap}`;
     if (vState.diffCanvas && vState.diffKey === key) return vState.diffCanvas;
 
-    const w = Math.min(2048, srcA.naturalWidth || srcA.width);
-    const h = Math.min(2048, srcA.naturalHeight || srcA.height);
-    if (w <= 0 || h <= 0) return null;
+    const origW = srcA.naturalWidth || srcA.width;
+    const origH = srcA.naturalHeight || srcA.height;
+    if (origW <= 0 || origH <= 0) return null;
+    const scale = Math.min(1, 2048 / Math.max(origW, origH));
+    const w = Math.max(1, Math.round(origW * scale));
+    const h = Math.max(1, Math.round(origH * scale));
 
     const cA = document.createElement("canvas");
     cA.width = w;
@@ -390,6 +393,7 @@
     const cnt = $("viewer-recent-count");
     if (!list || !cnt) return;
     cnt.textContent = String(vState.recentImages.length);
+    $("btn-viewer-clear-recent")?.classList.toggle("hidden", vState.recentImages.length === 0);
     if (!vState.recentImages.length) {
       list.innerHTML = '<div class="history-empty">Загрузи изображения в слоты A и B</div>';
       return;
@@ -447,6 +451,10 @@
 
     const hasAny = Boolean(aMeta || bMeta);
     const hasBoth = Boolean(aMeta && bMeta);
+    const clearAllBtn = $("btn-ab-clear-all");
+    if (clearAllBtn) clearAllBtn.disabled = !hasAny;
+    const swapBtn = $("btn-ab-swap");
+    if (swapBtn) swapBtn.disabled = !hasAny;
     $("ab-empty-state")?.classList.toggle("hidden", hasAny);
     $("ab-divider")?.classList.toggle("hidden", !hasBoth || vState.compareMode !== "wipe" || Boolean(vState.blinkSlot));
 
@@ -675,6 +683,9 @@
       .catch(() => {
         entry.loading = false;
         entry.failed = true;
+        if (vState.mode === "flipbook" && getSlotUrl(vState.seq?.slots?.[vState.curIndex]) === url) {
+          renderFlipbookCanvas();
+        }
       });
     return entry;
   }
@@ -747,8 +758,17 @@
       return;
     }
 
-    missingOverlay?.classList.add("hidden");
     const entry = ensureFrameLoaded(slot);
+    if (entry?.failed) {
+      if (missingOverlay) {
+        $("fb-missing-text").textContent = `Не удалось декодировать кадр ${slot.frame} (повреждён или неподдерживаемый формат)`;
+        missingOverlay.classList.remove("hidden");
+      }
+      ctx.restore();
+      drawTimeline();
+      return;
+    }
+    missingOverlay?.classList.add("hidden");
     const src = getProcessedCanvas(entry, vState.channel);
     if (src) {
       const refW = src.naturalWidth || src.width;
@@ -1057,6 +1077,24 @@
       updateABMetaUI();
       renderABCanvas();
     });
+    $("btn-ab-clear-all")?.addEventListener("click", () => {
+      if (!vState.slotA && !vState.slotB) return;
+      vState.slotGenA += 1;
+      vState.slotGenB += 1;
+      vState.slotA = null;
+      vState.slotB = null;
+      vState.diffCanvas = null;
+      vState.blinkSlot = null;
+      updateABMetaUI();
+      renderABCanvas();
+      MT.showToast("Слоты A и B очищены");
+    });
+    $("btn-viewer-clear-recent")?.addEventListener("click", () => {
+      if (!vState.recentImages.length) return;
+      vState.recentImages = [];
+      renderRecentImagesList();
+      MT.showToast("История кадров очищена");
+    });
 
     // Divider drag
     const divider = $("ab-divider");
@@ -1121,6 +1159,11 @@
       const res = await window.pywebview.api.open_folder(vState.seq.folder);
       if (res && !res.ok && res.error) MT.showToast(res.error, "error");
     });
+    $("btn-fb-clear")?.addEventListener("click", () => {
+      if (!vState.seq) return;
+      clearFlipbookSequence();
+      MT.showToast("Секвенция очищена");
+    });
 
     // Timeline scrubbing
     const scrubFromClientX = (clientX) => {
@@ -1140,26 +1183,43 @@
       scrubFromClientX(e.clientX);
     });
 
+    let moveRaf = 0;
+    let pendingMoveX = 0;
+    let pendingMoveY = 0;
+    let cachedZoom = 1;
+    let cachedZoomTs = 0;
+
     window.addEventListener("mousemove", (e) => {
-      if (vState.draggingDivider) {
-        const stage = $("ab-stage");
-        if (!stage) return;
-        const rect = stage.getBoundingClientRect();
-        vState.splitPos = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / Math.max(1, rect.width)));
-        renderABCanvas();
-        return;
-      }
-      if (vState.draggingCanvas) {
-        const uiZoom = getUiZoom();
-        vState.fitMode = false;
-        vState.panX = vState.panStartX + (e.clientX - vState.dragStartX) / uiZoom;
-        vState.panY = vState.panStartY + (e.clientY - vState.dragStartY) / uiZoom;
-        renderActiveCanvas();
-        return;
-      }
-      if (vState.scrubbing) {
-        scrubFromClientX(e.clientX);
-      }
+      if (!vState.draggingDivider && !vState.draggingCanvas && !vState.scrubbing) return;
+      pendingMoveX = e.clientX;
+      pendingMoveY = e.clientY;
+      if (moveRaf) return;
+      moveRaf = requestAnimationFrame(() => {
+        moveRaf = 0;
+        if (vState.draggingDivider) {
+          const stage = $("ab-stage");
+          if (!stage) return;
+          const rect = stage.getBoundingClientRect();
+          vState.splitPos = Math.max(0.02, Math.min(0.98, (pendingMoveX - rect.left) / Math.max(1, rect.width)));
+          renderABCanvas();
+          return;
+        }
+        if (vState.draggingCanvas) {
+          const now = performance.now();
+          if (now - cachedZoomTs > 300) {
+            cachedZoom = getUiZoom();
+            cachedZoomTs = now;
+          }
+          vState.fitMode = false;
+          vState.panX = vState.panStartX + (pendingMoveX - vState.dragStartX) / cachedZoom;
+          vState.panY = vState.panStartY + (pendingMoveY - vState.dragStartY) / cachedZoom;
+          renderActiveCanvas();
+          return;
+        }
+        if (vState.scrubbing) {
+          scrubFromClientX(pendingMoveX);
+        }
+      });
     });
 
     window.addEventListener("mouseup", releaseAllDrags);
@@ -1172,26 +1232,27 @@
       const tag = (e.target?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") return;
 
+      const code = e.code || "";
       const key = e.key.toLowerCase();
-      if (key === "f") {
+      if (code === "KeyF" || key === "f") {
         e.preventDefault();
         fitViewport();
         return;
       }
-      if (key === "r") {
+      if (code === "KeyR" || key === "r") {
         setChannel("rgb");
         return;
       }
-      if (key === "a") {
+      if (code === "KeyA" || key === "a") {
         setChannel("alpha");
         return;
       }
-      if (key === "l") {
+      if (code === "KeyL" || key === "l") {
         setChannel("luma");
         return;
       }
       if (vState.mode === "ab") {
-        if (key === "s" && (vState.slotA || vState.slotB)) {
+        if ((code === "KeyS" || key === "s") && (vState.slotA || vState.slotB)) {
           e.preventDefault();
           const tmp = vState.slotA;
           vState.slotA = vState.slotB;
@@ -1201,13 +1262,13 @@
           renderABCanvas();
           return;
         }
-        if (key === "1" && vState.slotA && vState.slotB) {
+        if ((code === "Digit1" || key === "1") && vState.slotA && vState.slotB) {
           vState.blinkSlot = vState.blinkSlot === "A" ? null : "A";
           updateABMetaUI();
           renderABCanvas();
           return;
         }
-        if (key === "2" && vState.slotA && vState.slotB) {
+        if ((code === "Digit2" || key === "2") && vState.slotA && vState.slotB) {
           vState.blinkSlot = vState.blinkSlot === "B" ? null : "B";
           updateABMetaUI();
           renderABCanvas();
@@ -1249,6 +1310,27 @@
         if (el) ro.observe(el);
       });
     }
+  }
+
+  function clearFlipbookSequence() {
+    stopPlayback();
+    vState.seqGen += 1;
+    vState.seq = null;
+    vState.curIndex = 0;
+    vState.frameCache.clear();
+    $("fb-empty-state")?.classList.remove("hidden");
+    $("fb-sidebar-info")?.classList.add("hidden");
+    $("fb-missing-overlay")?.classList.add("hidden");
+    $("fb-frame-badge")?.classList.add("hidden");
+    $("fb-missing-hint")?.classList.add("hidden");
+    const toConvBtn = $("btn-fb-to-converter");
+    if (toConvBtn) toConvBtn.disabled = true;
+    const curText = $("fb-cur-frame-text");
+    if (curText) curText.textContent = "Нет секвенции";
+    updateToneMapSelectVisibility();
+    updateViewerHeader();
+    renderFlipbookCanvas();
+    drawTimeline();
   }
 
   async function applySequencePayload(res) {

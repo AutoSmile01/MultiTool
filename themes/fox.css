@@ -31,11 +31,6 @@
   --warning: #fbbf24;
   --warning-soft: rgba(251, 191, 36, 0.16);
 
-  --radius-sm: 9px;
-  --radius-md: 14px;
-  --radius-lg: 18px;
-  --radius-pill: 999px;
-
   --shadow-modal: 0 24px 60px rgba(8, 4, 2, 0.68);
   --wave-color: #fb923c;
   --wave-idle: rgba(251, 146, 60, 0.24);

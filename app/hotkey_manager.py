@@ -186,15 +186,43 @@ class _Win32HotkeyThread:
         self._ready.wait(timeout=2.5)
         return dict(self._results)
 
+    @staticmethod
+    def _win32_apis():
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+        user32.RegisterHotKey.restype = wintypes.BOOL
+        user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.UnregisterHotKey.restype = wintypes.BOOL
+        user32.PeekMessageW.argtypes = [
+            ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT
+        ]
+        user32.PeekMessageW.restype = wintypes.BOOL
+        user32.GetMessageW.argtypes = [
+            ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT
+        ]
+        user32.GetMessageW.restype = ctypes.c_int
+        user32.PostThreadMessageW.argtypes = [
+            wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+        ]
+        user32.PostThreadMessageW.restype = wintypes.BOOL
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        kernel32.GetLastError.argtypes = []
+        kernel32.GetLastError.restype = wintypes.DWORD
+        return user32, kernel32
+
     def set_cancel_esc(self, active: bool) -> bool:
         tid = self._thread_id
         if not tid or not self._thread.is_alive():
             return False
         try:
-            import ctypes
-
+            user32, _ = self._win32_apis()
             return bool(
-                ctypes.windll.user32.PostThreadMessageW(
+                user32.PostThreadMessageW(
                     tid, _WM_APP_SET_CANCEL_ESC, 1 if active else 0, 0
                 )
             )
@@ -205,8 +233,7 @@ class _Win32HotkeyThread:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        user32, kernel32 = self._win32_apis()
         self._thread_id = int(kernel32.GetCurrentThreadId())
 
         # Ensure message queue exists before signalling ready
@@ -249,18 +276,23 @@ class _Win32HotkeyThread:
                         self._cancel_esc_registered = False
                 elif msg.message == _WM_HOTKEY:
                     hk_id = int(msg.wParam)
+                    target_cb: Callable[[], None] | None = None
                     if hk_id == _HOTKEY_DICTATION_CANCEL_ID:
-                        if self._cancel_callback is not None:
+                        target_cb = self._cancel_callback
+                    elif hk_id in self._bindings:
+                        target_cb = self._bindings[hk_id][2]
+                    if target_cb is not None:
+                        def _invoke(fn: Callable[[], None] = target_cb) -> None:
                             try:
-                                self._cancel_callback()
+                                fn()
                             except Exception:
                                 pass
-                    elif hk_id in self._bindings:
-                        cb = self._bindings[hk_id][2]
-                        try:
-                            cb()
-                        except Exception:
-                            pass
+
+                        threading.Thread(
+                            target=_invoke,
+                            daemon=True,
+                            name=f"MultiTool-HotkeyCB-{hk_id}",
+                        ).start()
         finally:
             if self._cancel_esc_registered:
                 try:
@@ -279,9 +311,8 @@ class _Win32HotkeyThread:
         tid = self._thread_id
         if tid:
             try:
-                import ctypes
-
-                ctypes.windll.user32.PostThreadMessageW(tid, _WM_QUIT, 0, 0)
+                user32, _ = self._win32_apis()
+                user32.PostThreadMessageW(tid, _WM_QUIT, 0, 0)
             except Exception:
                 pass
         if self._thread.is_alive():
@@ -340,8 +371,17 @@ class HotkeyManager:
         dictation_enabled: bool,
         dictation_combo: str,
     ) -> dict[str, Any]:
+        old_listener = None
         with self._lock:
-            self._stop_unlocked()
+            old_listener = self._listener
+            self._listener = None
+        if old_listener is not None:
+            try:
+                old_listener.stop()
+            except Exception:
+                pass
+
+        with self._lock:
             self._last_error = ""
             rec_en = bool(record_enabled)
             rec_combo = str(record_combo or "").strip()
@@ -482,4 +522,10 @@ class HotkeyManager:
 
     def stop(self) -> None:
         with self._lock:
-            self._stop_unlocked()
+            listener = self._listener
+            self._listener = None
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass

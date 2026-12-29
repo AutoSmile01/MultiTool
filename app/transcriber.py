@@ -306,6 +306,29 @@ class WhisperEngine:
             "recommended_device": "cuda" if cuda_count > 0 else "cpu",
         }
 
+    @staticmethod
+    def _is_cuda_runtime_error(exc: Exception) -> bool:
+        msg = str(exc or "").lower()
+        if any(
+            kw in msg
+            for kw in (
+                "cuda",
+                "cublas",
+                "cudnn",
+                "out of memory",
+                "oom",
+                "gpu",
+                "device",
+                "ctranslate2",
+                "dll",
+                "library",
+                "alloc",
+                "driver",
+            )
+        ):
+            return True
+        return isinstance(exc, (RuntimeError, OSError))
+
     def _resolve_device_and_compute(
         self, device: str, compute_type: str, model_name: str = ""
     ) -> tuple[str, str]:
@@ -317,8 +340,9 @@ class WhisperEngine:
                 if (hw["cuda_available"] and not self._is_cuda_in_cooldown(model_name))
                 else "cpu"
             )
-        elif resolved_device == "cuda" and not hw["cuda_available"]:
-            resolved_device = "cpu"
+        elif resolved_device == "cuda":
+            if not hw["cuda_available"] or self._is_cuda_in_cooldown(model_name):
+                resolved_device = "cpu"
 
         resolved_compute = compute_type
         if resolved_compute == "auto":
@@ -341,7 +365,7 @@ class WhisperEngine:
         )
         key = (model_name, resolved_device, resolved_compute)
         with self._lock:
-            if self._model is not None and (self._loaded_key == key or self._requested_key == req_key):
+            if self._model is not None and self._loaded_key == key:
                 assert self._loaded_key is not None
                 return self._model, self._loaded_key[1], self._loaded_key[2]
 
@@ -616,11 +640,15 @@ class WhisperEngine:
 
             try:
                 return _run_live(model)
-            except Exception:
-                if used_device == "cuda":
+            except Exception as exc:
+                if stop_event is not None and stop_event.is_set():
+                    return ""
+                if used_device == "cuda" and self._is_cuda_runtime_error(exc):
                     self._mark_cuda_failed(model_name)
                     model = None
                     model, _, _ = self._ensure_model(model_name, "cpu", "int8", on_status=on_status)
+                    if stop_event is not None and stop_event.is_set():
+                        return ""
                     return _run_live(model)
                 raise
         finally:

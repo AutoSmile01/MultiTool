@@ -19,9 +19,7 @@ MultiTool.exe (C# WinForms launcher)
              ├── ViewerService -> HTTP-сервер /img, /media (Range 206), /video_frame (allowlist + LRU 128 MB)
              ├── ConverterService -> Pillow + PyAV (фото/видео/аудио) + u2netp.onnx
              ├── UpscalerService -> ONNX GPU/CPU тайловый AI-апскейлер (2x/4x, бесшовный wrap, автовыгрузка VRAM)
-             ├── TelegramRemoteBot (HTTPSConnection long-polling, inline-панель, браузер диска, питание ПК, Pocket Whisper)
-             ├── MiniAppServer (127.0.0.1 HTTP сервер для miniapp.html + /api/*)
-             └── CloudflareTunnelManager (Quick Tunnel + Named Tunnel + Win32 Job Object)
+             └── TelegramRemoteBot (HTTPSConnection long-polling, inline-панель, браузер диска, питание ПК, Pocket Whisper, апскейл)
 ```
 
 ## 2. Жизненный цикл запуска и завершения
@@ -36,7 +34,7 @@ MultiTool.exe (C# WinForms launcher)
 
 ### Закрытие и выход (`app/main.py` + `app/api.py`)
 - При `close_to_tray=True` главное окно прячется в трей; баллон уведомляет об активном рендере, расшифровке или конвертации.
-- При реальном выходе `api.shutdown()` (идемпотентный, под `_shutdown_lock`) останавливает: `WindowEventDispatcher`, `CloudflareTunnelManager`, `MiniAppServer`, `TelegramRemoteBot` (с мгновенным обрывом `HTTPSConnection`), `RenderService` (`stop(wait=True)`), `HotkeyManager`, `TranscriberService` (включая выгрузку Whisper), `ViewerService`, `ConverterService`, закрывает окно настроек и освобождает Win32 `HICON`.
+- При реальном выходе `api.shutdown()` (идемпотентный, под `_shutdown_lock`) останавливает: `WindowEventDispatcher`, `TelegramRemoteBot` (с мгновенным обрывом `HTTPSConnection`), `RenderService` (`stop(wait=True)`), `HotkeyManager`, `TranscriberService` (включая выгрузку Whisper), `ViewerService`, `ConverterService`, `UpscalerService`, закрывает окно настроек и освобождает Win32 `HICON`.
 
 ## 3. Модель потоков и синхронизации
 
@@ -56,13 +54,12 @@ MultiTool.exe (C# WinForms launcher)
 | `MultiTool-AudioBatch` | `ConverterService` | Пакетная конвертация аудио (PyAV) | `_lock` (`_audio_running`), `_audio_cancel` |
 | `MultiTool-TelegramBot` | `TelegramRemoteBot` | Long-polling `getUpdates` через `HTTPSConnection` | `_lifecycle_lock`, `_lock` (RLock), `_stop_event` |
 | `MultiTool-TgWhisperQueue` | `TelegramRemoteBot` | FIFO-очередь расшифровки медиа из Telegram | `_whisper_queue`, `_lock` |
+| `MultiTool-TgUpscaleQueue` | `TelegramRemoteBot` | FIFO-очередь апскейла изображений из Telegram | `_upscale_queue`, `_lock` |
 | `MultiTool-DictationHUD` | `DictationHUD` | Плавающий Win32-оверлей `WS_EX_NOACTIVATE` | `_lock`, Win32 message loop |
 | `MultiTool-UpscaleWorker` | `UpscalerService` | Пакетный тайловый ONNX GPU/CPU апскейл | `_lock`, `_infer_lock`, `_batch_cancel` |
-| `MultiTool-MiniAppHTTP` | `MiniAppServer` | `ThreadingHTTPServer` на `127.0.0.1:0` | `_lock` |
-| `MultiTool-CloudflareTunnel` | `CloudflareTunnelManager` | Супервизор `cloudflared.exe` (Quick/Named) | `_lifecycle_lock`, `_lock`, Win32 Job Object |
 
 ### Важные правила по блокировкам и ресурсам
-- `system_utils.create_kill_on_close_job()` / `assign_proc_to_job()` (с 64-битными `argtypes`/`restype`) используются для `blender.exe` и `cloudflared.exe`.
+- `system_utils.create_kill_on_close_job()` / `assign_proc_to_job()` (с 64-битными `argtypes`/`restype`) используются для `blender.exe`.
 - `WhisperEngine` выгружает модель через `unload_if_idle()` после 5 минут простоя и автоматически перед стартом рендера Blender, освобождая VRAM. При ошибке CUDA действует cooldown 120 сек (сбрасывается при смене модели).
 - `config.write_json_atomic` поддерживает `fast_autosave=True` (компактный JSON без `fsync`) для частого автосохранения текста.
 
@@ -75,9 +72,14 @@ MultiTool.exe (C# WinForms launcher)
 - **`data/instance.port`** - `<port>:<wake_token>` активного экземпляра.
 - **`data/models/u2netp.onnx`** - модель удаления фона (~4.7 МБ, проверяется SHA-256).
 - **`data/recordings/`** - временные WAV микрофона (удаляются после транскрибации; осиротевшие файлы старше 24 ч чистятся при запуске и кнопкой в настройках).
-- **`bin/cloudflared.exe`** - бинарник Cloudflare Tunnel (проверяется SHA-256).
 
-## 5. Маршрутизация глобального Drag & Drop (`MultiToolAPI.handle_dropped_paths`)
+## 5. Маршрутизация глобального Drag & Drop (`app/main.py` + `MultiToolAPI.handle_dropped_paths`)
+
+Передача путей работает напрямую через нативный канал WebView2 без `pywebview` DOM-сериализации `dragover`/`drop`:
+- Фронтенд (`app/web/app.js`) обрабатывает `dragenter`/`dragover`/`dragleave` локально в JS (0 IPC) и на `drop` отправляет `window.chrome.webview.postMessageWithAdditionalObjects("FilesDropped", files)`.
+- В `app/main.py` (`_bind_drag_and_drop`) лёгкий обработчик `WebMessageReceived` извлекает `CoreWebView2File.Path` и запускает `api.handle_dropped_paths(paths)` в фоновом потоке `MultiTool-DropHandler`.
+- Глобально заблокирован `dragstart` (кроме `input`/`textarea`) и `-webkit-user-drag: none` на `img`, чтобы внутреннее перетаскивание превью не вызывало OLE `DoDragDrop`.
+- UNC-пути отклоняются до обращения к ФС.
 
 1. `.blend` -> всегда загружается в `render` (при ошибке/занятости шлёт `drop_error`).
 2. Активна вкладка `converter` (при занятости конвертера шлёт `drop_error`):
@@ -89,8 +91,11 @@ MultiTool.exe (C# WinForms launcher)
 3. Активна вкладка `viewer`:
    - папка -> `viewer_files_dropped` (`kind="folder"`)
    - изображения -> `viewer_files_dropped` (`kind="images"`)
-4. В остальных случаях (`render` / `transcriber`):
+4. Активна вкладка `upscaler` (проверяется `is_batch_running()`, загрузка моделей не блокирует перетаскивание):
+   - папка -> `upscaler_files_dropped` (`kind="folder"`)
+   - изображения -> `upscaler_files_dropped` (`kind="images"`)
+5. В остальных случаях (`render` / `transcriber`):
    - аудио/видео -> `transcribe_file_path` + `switch_tool("transcriber")`
    - папка -> `viewer` (`viewer_folder`)
-   - изображения: `> 2` -> `converter` (`converter_images`); `1-2` -> `viewer` (`viewer_images`)
+   - изображения: `> 2` -> `converter` (`converter_images`, с проверкой занятости конвертера); `1-2` -> `viewer` (`viewer_images`)
    - иначе -> `drop_error`.

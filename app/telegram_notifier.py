@@ -5,6 +5,7 @@ import http.client
 import json
 import mimetypes
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -32,7 +33,7 @@ __all__ = [
     "get_telegram_updates",
     "abort_active_updates_request",
     "set_telegram_commands",
-    "set_chat_menu_button",
+    "reset_chat_menu_button",
     "detect_telegram_chat_id",
 ]
 
@@ -60,47 +61,23 @@ def safe_truncate_telegram_text(text: str, limit: int, *, parse_mode: str | None
         return s
     cut = s[: max(1, limit - 3)]
     if (parse_mode or "").upper() == "HTML":
-        # Drop any partial trailing HTML tag like "<cod" or "</b"
-        last_lt = cut.rfind("<")
-        last_gt = cut.rfind(">")
-        if last_lt > last_gt:
-            cut = cut[:last_lt]
-        # Close any still-open tags in reverse order
-        open_tags: list[str] = []
-        for m in _HTML_TAG_RE.finditer(cut):
-            is_close = bool(m.group(1))
-            tag = m.group(2).lower()
-            if not is_close:
-                open_tags.append(tag)
-            elif tag in open_tags:
-                for idx in range(len(open_tags) - 1, -1, -1):
-                    if open_tags[idx] == tag:
-                        open_tags.pop(idx)
-                        break
-        closing = "".join(f"</{t}>" for t in reversed(open_tags))
-        max_body = max(1, limit - 3 - len(closing))
-        if len(cut) > max_body:
-            cut = cut[:max_body]
+        closing = ""
+        while True:
+            # Drop any partial trailing HTML tag like "<cod" or "</b"
             last_lt = cut.rfind("<")
             last_gt = cut.rfind(">")
             if last_lt > last_gt:
                 cut = cut[:last_lt]
-            open_tags = []
-            for m in _HTML_TAG_RE.finditer(cut):
-                is_close = bool(m.group(1))
-                tag = m.group(2).lower()
-                if not is_close:
-                    open_tags.append(tag)
-                elif tag in open_tags:
-                    for idx in range(len(open_tags) - 1, -1, -1):
-                        if open_tags[idx] == tag:
-                            open_tags.pop(idx)
-                            break
+            # Avoid cutting an HTML entity like "&amp;" in half
+            last_amp = cut.rfind("&")
+            if last_amp != -1 and ";" not in cut[last_amp:] and len(cut) - last_amp <= 8:
+                cut = cut[:last_amp]
+            open_tags = _collect_open_html_tags(cut)
             closing = "".join(f"</{t}>" for t in reversed(open_tags))
-        # Avoid cutting an HTML entity like "&amp;" in half
-        last_amp = cut.rfind("&")
-        if last_amp != -1 and ";" not in cut[last_amp:] and len(cut) - last_amp <= 8:
-            cut = cut[:last_amp]
+            if len(cut) + 3 + len(closing) <= limit or not cut:
+                break
+            excess = (len(cut) + 3 + len(closing)) - limit
+            cut = cut[: max(0, len(cut) - max(1, excess))]
         return cut + "..." + closing
     return cut + "..."
 
@@ -290,6 +267,10 @@ def abort_active_updates_request() -> None:
     try:
         sock = getattr(conn, "sock", None)
         if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
             try:
                 sock.close()
             except Exception:
@@ -622,22 +603,12 @@ def set_telegram_commands(token: str, commands: list[dict[str, str]]) -> dict[st
     return _tg_request(token, "setMyCommands", {"commands": commands}, timeout=12)
 
 
-def set_chat_menu_button(
+def reset_chat_menu_button(
     token: str,
     chat_id: str | None = None,
-    *,
-    text: str = "Пульт",
-    web_app_url: str | None = None,
 ) -> dict[str, Any]:
-    if web_app_url:
-        menu_button: dict[str, Any] = {
-            "type": "web_app",
-            "text": text[:24],
-            "web_app": {"url": web_app_url},
-        }
-    else:
-        menu_button = {"type": "commands"}
-    payload: dict[str, Any] = {"menu_button": menu_button}
+    """Reset the Telegram chat menu button back to the standard bot commands list."""
+    payload: dict[str, Any] = {"menu_button": {"type": "commands"}}
     if chat_id and str(chat_id).strip():
         try:
             payload["chat_id"] = int(str(chat_id).strip())
@@ -652,7 +623,7 @@ def detect_telegram_chat_id(token: str) -> dict[str, Any]:
     if not res.get("ok"):
         return res
     updates = res.get("result") or []
-    # Prefer private chats over groups/channels so Mini App user.id matches chat_id
+    # Prefer private chats over groups/channels
     fallback_hit: dict[str, Any] | None = None
     for upd in reversed(updates):
         msg = upd.get("message") or upd.get("edited_message") or {}

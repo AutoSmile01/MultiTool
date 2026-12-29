@@ -104,8 +104,8 @@ class ViewerService:
         self._api = host_api
         self._lock = threading.Lock()
         self._token = secrets.token_urlsafe(16)
-        self._allowed_files: set[str] = set()
-        self._allowed_dirs: set[str] = set()
+        self._allowed_files: OrderedDict[str, None] = OrderedDict()
+        self._allowed_dirs: OrderedDict[str, None] = OrderedDict()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._port = 0
@@ -124,9 +124,10 @@ class ViewerService:
         except OSError:
             return
         with self._lock:
-            if len(self._allowed_files) > 8000:
-                self._allowed_files.clear()
-            self._allowed_files.add(norm)
+            self._allowed_files[norm] = None
+            self._allowed_files.move_to_end(norm)
+            while len(self._allowed_files) > 16000:
+                self._allowed_files.popitem(last=False)
 
     def allow_dir(self, directory: str | Path) -> None:
         raw = str(directory or "").strip()
@@ -137,9 +138,10 @@ class ViewerService:
         except OSError:
             return
         with self._lock:
-            if len(self._allowed_dirs) > 512:
-                self._allowed_dirs.clear()
-            self._allowed_dirs.add(norm)
+            self._allowed_dirs[norm] = None
+            self._allowed_dirs.move_to_end(norm)
+            while len(self._allowed_dirs) > 512:
+                self._allowed_dirs.popitem(last=False)
 
     def _resolve_allowed_path(self, raw_path: str) -> Path | None:
         raw = str(raw_path or "").strip()
@@ -167,6 +169,15 @@ class ViewerService:
 
         class _MediaHandler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 10
+
+            def setup(self) -> None:
+                super().setup()
+                self.close_connection = True
+
+            def end_headers(self) -> None:
+                self.send_header("Connection", "close")
+                super().end_headers()
 
             def log_message(self, format: str, *args: Any) -> None:
                 return
@@ -406,11 +417,13 @@ class ViewerService:
         *,
         max_side: int = 0,
         tone_map: str = "reinhard",
+        allow: bool = True,
     ) -> str:
         if not self._port:
             return ""
         p = Path(path)
-        self.allow_file(p)
+        if allow:
+            self.allow_file(p)
         try:
             mtime = p.stat().st_mtime_ns
         except OSError:
@@ -487,9 +500,15 @@ class ViewerService:
             return cached
 
         img, _meta = load_image_pil(path, max_side=max_side or None, tone_map=tone_map)
-        buf = io.BytesIO()
-        img.save(buf, format="PNG", compress_level=1)
-        data = buf.getvalue()
+        try:
+            buf = io.BytesIO()
+            img.save(buf, format="PNG", compress_level=1)
+            data = buf.getvalue()
+        finally:
+            try:
+                img.close()
+            except Exception:
+                pass
         content_type = "image/png"
         self._cache.put(cache_key, data, content_type)
         return data, content_type
@@ -512,40 +531,67 @@ class ViewerService:
             v_stream = next((s for s in container.streams if s.type == "video"), None)
             if v_stream is None:
                 raise ValueError("Видеопоток не найден")
+            use_vpx_alpha = (
+                str(v_stream.codec_context.name or "") == "vp9"
+                and str((v_stream.metadata or {}).get("alpha_mode") or "") == "1"
+                and "libvpx-vp9" in av.codecs_available
+            )
+
+            def _decode_first_frame() -> Image.Image | None:
+                if use_vpx_alpha:
+                    dec = av.CodecContext.create("libvpx-vp9", "r")
+                    for pkt in container.demux(v_stream):
+                        if pkt.dts is None:
+                            continue
+                        for frame in dec.decode(pkt):
+                            return Image.fromarray(frame.to_ndarray(format="rgba"), mode="RGBA")
+                    for frame in dec.decode(None):
+                        return Image.fromarray(frame.to_ndarray(format="rgba"), mode="RGBA")
+                    return None
+                for frame in container.decode(v_stream):
+                    fmt_name = str(frame.format.name or "")
+                    if "a" in fmt_name and not fmt_name.startswith("gray"):
+                        return Image.fromarray(frame.to_ndarray(format="rgba"), mode="RGBA")
+                    return frame.to_image()
+                return None
+
             if t_sec > 0 and v_stream.time_base:
                 try:
                     target_pts = int(t_sec / float(v_stream.time_base))
                     container.seek(target_pts, stream=v_stream, backward=True)
                 except Exception:
                     pass
-            for frame in container.decode(v_stream):
-                fmt_name = str(frame.format.name or "")
-                if "a" in fmt_name and not fmt_name.startswith("gray"):
-                    pil_img = Image.fromarray(frame.to_ndarray(format="rgba"), mode="RGBA")
-                else:
-                    pil_img = frame.to_image()
-                break
+            pil_img = _decode_first_frame()
             if pil_img is None and t_sec > 0:
                 container.seek(0)
-                for frame in container.decode(v_stream):
-                    pil_img = frame.to_image()
-                    break
+                pil_img = _decode_first_frame()
 
         if pil_img is None:
             raise ValueError("Не удалось извлечь кадр видео")
 
-        w, h = pil_img.size
-        longest = max(w, h)
-        if max_side > 0 and longest > max_side:
-            scale = max_side / float(longest)
-            pil_img = pil_img.resize(
-                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
-                Image.Resampling.LANCZOS,
-            )
+        try:
+            w, h = pil_img.size
+            longest = max(w, h)
+            if max_side > 0 and longest > max_side:
+                scale = max_side / float(longest)
+                resized = pil_img.resize(
+                    (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                    Image.Resampling.LANCZOS,
+                )
+                try:
+                    pil_img.close()
+                except Exception:
+                    pass
+                pil_img = resized
 
-        buf = io.BytesIO()
-        pil_img.save(buf, format="PNG", compress_level=1)
-        data = buf.getvalue()
+            buf = io.BytesIO()
+            pil_img.save(buf, format="PNG", compress_level=1)
+            data = buf.getvalue()
+        finally:
+            try:
+                pil_img.close()
+            except Exception:
+                pass
         content_type = "image/png"
         self._cache.put(cache_key, data, content_type)
         return data, content_type
@@ -574,10 +620,20 @@ class ViewerService:
         meta["url"] = self.build_image_url(p, max_side=0, tone_map=tm)
         meta["thumb_url"] = self.build_image_url(p, max_side=240, tone_map=tm)
         meta["ok"] = True
+        stats_svc = getattr(self._api, "_stats", None)
+        if stats_svc is not None:
+            try:
+                is_hdr = bool(meta.get("is_hdr")) or str(meta.get("format") or "").upper() in ("EXR", "HDR")
+                stats_svc.record_viewer_image(1, is_hdr=is_hdr)
+            except Exception:
+                pass
         return meta
 
     def load_sequence(self, path_or_dir: str, *, tone_map: str = "reinhard") -> dict[str, Any]:
-        info = detect_sequence_in_folder(path_or_dir)
+        raw = str(path_or_dir or "").strip()
+        if not raw or is_unc_path(raw):
+            return {"ok": False, "error": "Сетевые UNC-пути не поддерживаются" if raw else "Путь не указан"}
+        info = detect_sequence_in_folder(raw)
         if not info.get("ok"):
             return info
         if not info.get("has_sequence"):
@@ -636,7 +692,9 @@ class ViewerService:
                         "size_label": format_file_size(hit["size_bytes"]),
                         "url": ""
                         if is_empty
-                        else self.build_image_url(hit["path"], max_side=playback_max_side, tone_map=tm),
+                        else self.build_image_url(
+                            hit["path"], max_side=playback_max_side, tone_map=tm, allow=False
+                        ),
                     }
                 )
             else:
@@ -661,6 +719,13 @@ class ViewerService:
                 if sl["path"] and sl["path"].lower() == target_low:
                     initial_index = i
                     break
+
+        stats_svc = getattr(self._api, "_stats", None)
+        if stats_svc is not None:
+            try:
+                stats_svc.record_viewer_sequence(int(info.get("found_count") or 0))
+            except Exception:
+                pass
 
         return {
             "ok": True,

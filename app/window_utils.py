@@ -22,6 +22,7 @@ APP_USER_MODEL_ID = "MaxP.MultiTool.App.1"
 _ICON_LOCK = threading.Lock()
 _ICON_APPLIED_WINDOWS: set[tuple[int, int]] = set()
 _ALLOCATED_HICONS: list[int] = []
+_CACHED_HICONS: tuple[int, int] | None = None
 _THEME_BG_HINTS = {
     "deep-slate": "#080c14",
     "midnight-violet": "#0a0914",
@@ -184,8 +185,8 @@ def apply_window_icon(window: webview.Window, title: str, *, before_show: bool =
         user32.GetSystemMetrics.restype = c_int
         user32.LoadImageW.argtypes = [c_void_p, c_wchar_p, c_uint, c_int, c_int, c_uint]
         user32.LoadImageW.restype = c_void_p
-        user32.SendMessageW.argtypes = [HWND, c_uint, WPARAM, LPARAM]
-        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.PostMessageW.argtypes = [HWND, c_uint, WPARAM, LPARAM]
+        user32.PostMessageW.restype = BOOL
 
         hwnd = 0
         native = getattr(window, "native", None)
@@ -244,19 +245,37 @@ def apply_window_icon(window: webview.Window, title: str, *, before_show: bool =
         IMAGE_ICON = 1
         LR_LOADFROMFILE = 0x0010
         WM_SETICON = 0x0080
-        big_cx = max(32, int(user32.GetSystemMetrics(11) or 48))
-        big_cy = max(32, int(user32.GetSystemMetrics(12) or 48))
-        sm_cx = max(16, int(user32.GetSystemMetrics(49) or 16))
-        sm_cy = max(16, int(user32.GetSystemMetrics(50) or 16))
-        hicon_big = user32.LoadImageW(None, str(ICON_PATH), IMAGE_ICON, big_cx, big_cy, LR_LOADFROMFILE)
-        hicon_small = user32.LoadImageW(None, str(ICON_PATH), IMAGE_ICON, sm_cx, sm_cy, LR_LOADFROMFILE)
+        global _CACHED_HICONS
         with _ICON_LOCK:
-            if hicon_big:
-                _ALLOCATED_HICONS.append(int(hicon_big))
-                user32.SendMessageW(hwnd, WM_SETICON, 1, hicon_big)
-            if hicon_small:
-                _ALLOCATED_HICONS.append(int(hicon_small))
-                user32.SendMessageW(hwnd, WM_SETICON, 0, hicon_small)
+            cached = _CACHED_HICONS
+        if cached is None:
+            big_cx = max(32, int(user32.GetSystemMetrics(11) or 48))
+            big_cy = max(32, int(user32.GetSystemMetrics(12) or 48))
+            sm_cx = max(16, int(user32.GetSystemMetrics(49) or 16))
+            sm_cy = max(16, int(user32.GetSystemMetrics(50) or 16))
+            hb = int(user32.LoadImageW(None, str(ICON_PATH), IMAGE_ICON, big_cx, big_cy, LR_LOADFROMFILE) or 0)
+            hs = int(user32.LoadImageW(None, str(ICON_PATH), IMAGE_ICON, sm_cx, sm_cy, LR_LOADFROMFILE) or 0)
+            with _ICON_LOCK:
+                if _CACHED_HICONS is None:
+                    _CACHED_HICONS = (hb, hs)
+                    if hb:
+                        _ALLOCATED_HICONS.append(hb)
+                    if hs:
+                        _ALLOCATED_HICONS.append(hs)
+                    cached = _CACHED_HICONS
+                else:
+                    cached = _CACHED_HICONS
+                    user32.DestroyIcon.argtypes = [c_void_p]
+                    user32.DestroyIcon.restype = BOOL
+                    if hb:
+                        user32.DestroyIcon(c_void_p(hb))
+                    if hs:
+                        user32.DestroyIcon(c_void_p(hs))
+        hicon_big, hicon_small = cached
+        if hicon_big:
+            user32.PostMessageW(HWND(hwnd), WM_SETICON, WPARAM(1), LPARAM(hicon_big))
+        if hicon_small:
+            user32.PostMessageW(HWND(hwnd), WM_SETICON, WPARAM(0), LPARAM(hicon_small))
     except Exception:
         pass
 
@@ -264,10 +283,12 @@ def apply_window_icon(window: webview.Window, title: str, *, before_show: bool =
 def release_allocated_icons() -> None:
     if os.name != "nt":
         return
+    global _CACHED_HICONS
     with _ICON_LOCK:
         handles = list(_ALLOCATED_HICONS)
         _ALLOCATED_HICONS.clear()
         _ICON_APPLIED_WINDOWS.clear()
+        _CACHED_HICONS = None
     if not handles:
         return
     try:
@@ -649,7 +670,8 @@ def paste_text_to_active_window(
     if not value:
         return {"ok": False, "pasted": False, "copied_only": False, "error": "Пустой текст"}
 
-    fg = int(target_hwnd or get_foreground_window() or 0)
+    cur_fg = int(get_foreground_window() or 0)
+    fg = cur_fg if cur_fg else int(target_hwnd or 0)
     if fg and is_window_elevated(fg):
         copied = copy_text_to_clipboard(value)
         return {
@@ -717,18 +739,61 @@ def play_dictation_sound(kind: str) -> None:
     threading.Thread(target=_beep, daemon=True, name="MultiTool-DictationBeep").start()
 
 
-_COALESCIBLE_EVENTS = {
+_PURE_COALESCIBLE_EVENTS = {
     "render_sample",
     "transcribe_progress",
     "live_transcript",
-    "converter_batch_progress",
     "converter_video_progress",
+}
+_FILE_PROGRESS_EVENTS = {
+    "converter_batch_progress",
     "converter_audio_progress",
-    "converter_model_progress",
-    "upscaler_model_progress",
     "upscaler_progress",
 }
+_MODEL_PROGRESS_EVENTS = {
+    "converter_model_progress",
+    "upscaler_model_progress",
+}
+_COALESCIBLE_EVENTS = (
+    _PURE_COALESCIBLE_EVENTS | _FILE_PROGRESS_EVENTS | _MODEL_PROGRESS_EVENTS
+)
 _NOISY_EVENTS = {"render_log"}
+
+
+def _event_coalesce_keys(
+    window: Any, event_name: str, payload: Any
+) -> tuple[tuple[Any, ...] | None, tuple[Any, ...] | None]:
+    """Return (evict_key, store_key) for queue coalescing.
+
+    Terminal per-file/per-model events evict stale intermediate progress ticks
+    for the same entity, but store_key=None ensures terminal events are never
+    evicted by subsequent events.
+    """
+    if event_name not in _COALESCIBLE_EVENTS:
+        return None, None
+    win_id = id(window)
+    if event_name in _PURE_COALESCIBLE_EVENTS:
+        key = (win_id, event_name, None)
+        return key, key
+    if event_name in _FILE_PROGRESS_EVENTS:
+        if not isinstance(payload, dict):
+            return None, None
+        entity = payload.get("file_index")
+        if entity is None:
+            entity = payload.get("file_path")
+        key = (win_id, event_name, entity)
+        if payload.get("file_status") == "processing":
+            return key, key
+        return key, None
+    if event_name in _MODEL_PROGRESS_EVENTS:
+        if not isinstance(payload, dict):
+            return None, None
+        entity = payload.get("model_id")
+        key = (win_id, event_name, entity)
+        if payload.get("status") == "downloading":
+            return key, key
+        return key, None
+    return None, None
 
 
 class WindowEventDispatcher:
@@ -740,7 +805,7 @@ class WindowEventDispatcher:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._critical_queue: deque[tuple[Any, str, str]] = deque()
+        self._critical_queue: deque[tuple[Any, str, str, tuple[Any, ...] | None]] = deque()
         self._noisy_queue: deque[tuple[Any, str, str]] = deque()
         self._ready_windows: set[int] = set()
         self._closed_windows: set[int] = set()
@@ -782,6 +847,12 @@ class WindowEventDispatcher:
             closed = getattr(getattr(win, "events", None), "closed", None)
             if closed is not None and callable(getattr(closed, "is_set", None)) and closed.is_set():
                 return False
+            native = getattr(win, "native", None)
+            if native is not None:
+                if bool(getattr(native, "IsDisposed", False)) or bool(getattr(native, "Disposing", False)):
+                    return False
+                if hasattr(native, "IsHandleCreated") and not bool(getattr(native, "IsHandleCreated")):
+                    return False
         except Exception:
             pass
         if win_id in self._ready_windows:
@@ -809,15 +880,16 @@ class WindowEventDispatcher:
                     self._noisy_queue.popleft()
                 self._noisy_queue.append((window, event_name, data))
             else:
-                if event_name in _COALESCIBLE_EVENTS:
+                evict_key, store_key = _event_coalesce_keys(window, event_name, payload)
+                if evict_key is not None:
                     self._critical_queue = deque(
                         item
                         for item in self._critical_queue
-                        if not (item[0] is window and item[1] == event_name)
+                        if item[3] != evict_key
                     )
                 if len(self._critical_queue) >= 400:
                     self._critical_queue.popleft()
-                self._critical_queue.append((window, event_name, data))
+                self._critical_queue.append((window, event_name, data, store_key))
             self._cond.notify()
 
     def stop(self) -> None:
@@ -837,7 +909,7 @@ class WindowEventDispatcher:
                 if self._stop:
                     return
                 if self._critical_queue:
-                    win, event_name, data = self._critical_queue.popleft()
+                    win, event_name, data, _ = self._critical_queue.popleft()
                 else:
                     win, event_name, data = self._noisy_queue.popleft()
                 if not self._is_window_ready_unlocked(win):

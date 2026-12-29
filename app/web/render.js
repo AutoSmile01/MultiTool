@@ -76,10 +76,7 @@
       const tgOn = Boolean(s.telegram_enabled && s.telegram_bot_token && s.telegram_chat_id);
       const remoteOn = tgOn && s.telegram_remote_enabled !== false;
       const botState = MT.state.tgBotStatus || {};
-      const maState = MT.state.miniappStatus || {};
-      if (remoteOn && maState.status === "online") {
-        tgPill.textContent = "TG: Mini App";
-      } else if (remoteOn && botState.connected) {
+      if (remoteOn && botState.connected) {
         tgPill.textContent = "TG: Пульт";
       } else if (remoteOn) {
         tgPill.textContent = "TG: Пульт...";
@@ -98,7 +95,7 @@
       if (afterSel.value !== afterVal) afterSel.value = afterVal;
       if (afterPill) {
         afterPill.classList.toggle("power-sleep", afterVal === "sleep");
-        afterPill.classList.toggle("power-shutdown", afterVal === "shutdown");
+        afterPill.classList.toggle("power-shutdown", afterVal === "shutdown" || afterVal === "restart");
       }
     }
   }
@@ -111,14 +108,26 @@
     banner.classList.toggle("hidden", !scheduled);
     if (scheduled && label) {
       const isSleep = kind === "sleep";
-      if (cancelBtn) cancelBtn.textContent = isSleep ? "Отменить сон" : "Отменить выключение";
+      const isRestart = kind === "restart";
+      const delayTxt = delaySec ? MT.formatDuration(delaySec) : "";
+      if (cancelBtn) {
+        cancelBtn.textContent = isSleep
+          ? "Отменить сон"
+          : isRestart
+            ? "Отменить перезагрузку"
+            : "Отменить выключение";
+      }
       if (isSleep) {
-        label.textContent = delaySec
-          ? `ПК перейдёт в сон через ${delaySec} сек. Нажми кнопку, чтобы отменить.`
+        label.textContent = delayTxt
+          ? `ПК перейдёт в сон через ${delayTxt}. Нажми кнопку, чтобы отменить.`
           : "Запланирован переход ПК в сон. Нажми кнопку, чтобы отменить.";
+      } else if (isRestart) {
+        label.textContent = delayTxt
+          ? `ПК перезагрузится через ${delayTxt}. Нажми кнопку, чтобы отменить.`
+          : "Запланирована перезагрузка ПК. Нажми кнопку, чтобы отменить.";
       } else {
-        label.textContent = delaySec
-          ? `ПК выключится через ${delaySec} сек. Нажми кнопку, чтобы отменить.`
+        label.textContent = delayTxt
+          ? `ПК выключится через ${delayTxt}. Нажми кнопку, чтобы отменить.`
           : "Запланировано выключение ПК. Нажми кнопку, чтобы отменить.";
       }
     }
@@ -167,9 +176,10 @@
       btn.disabled = !adaptiveOn;
     });
 
-    const resPct = Math.min(200, Math.max(25, Number(s.resolution_percentage) || 100));
-    $("range-res-pct").value = String(resPct);
-    $("val-res-pct").textContent = `${resPct}%`;
+    const rawResPct = Math.min(400, Math.max(10, Number(s.resolution_percentage) || 100));
+    const sliderResPct = Math.min(200, Math.max(25, rawResPct));
+    $("range-res-pct").value = String(sliderResPct);
+    $("val-res-pct").textContent = `${rawResPct}%`;
 
     const denoiseOn = s.use_denoising !== false;
     $("toggle-denoise").checked = denoiseOn;
@@ -184,13 +194,23 @@
   }
 
   function collectQualityOverrides() {
+    const s = MT.state.settings || {};
     const samplesVal = Math.min(16384, Math.max(1, Math.round(Number($("num-samples").value) || 128)));
+    const sliderThr = Number($("range-threshold").value) || 0.05;
+    const savedThr = Number(s.adaptive_threshold ?? 0.05);
+    const adaptiveThr = savedThr > 0.2 && sliderThr >= 0.2 ? Math.min(1.0, savedThr) : sliderThr;
+    const sliderRes = Math.min(200, Math.max(25, Number($("range-res-pct").value) || 100));
+    const savedRes = Number(s.resolution_percentage ?? 100);
+    const resPct =
+      (savedRes > 200 && sliderRes >= 200) || (savedRes < 25 && sliderRes <= 25)
+        ? Math.min(400, Math.max(10, Math.round(savedRes)))
+        : sliderRes;
     return {
       override_render_settings: $("toggle-override-render").checked,
       samples: samplesVal,
       use_adaptive_sampling: $("chk-adaptive").checked,
-      adaptive_threshold: Number($("range-threshold").value) || 0.05,
-      resolution_percentage: Math.min(200, Math.max(25, Number($("range-res-pct").value) || 100)),
+      adaptive_threshold: adaptiveThr,
+      resolution_percentage: resPct,
       use_denoising: $("toggle-denoise").checked,
       denoiser: $("select-denoiser").value,
       render_engine: $("select-engine").value,
@@ -247,6 +267,11 @@
       (p) => !query || p.name.toLowerCase().includes(query) || p.path.toLowerCase().includes(query)
     );
     $("projects-count").textContent = String(MT.state.projects.length);
+    const clearProjBtn = $("btn-clear-projects");
+    if (clearProjBtn) {
+      clearProjBtn.classList.toggle("hidden", MT.state.projects.length === 0);
+      clearProjBtn.disabled = rState.running && MT.state.projects.length <= 1;
+    }
 
     if (!filtered.length) {
       list.innerHTML = `<div class="history-empty">${
@@ -770,6 +795,13 @@
         startElapsedTimer();
         renderScenes();
       }
+    } catch (err) {
+      rState.sceneRuntime = prevRuntime;
+      rState.logLines = prevLogs;
+      $("render-log-output").textContent = rState.logLines.length ? rState.logLines.join("\n") : "Лог появится после запуска рендера.";
+      $("log-count-badge").textContent = String(rState.logLines.length);
+      renderScenes();
+      MT.showToast(`Ошибка запуска дорендера: ${err?.message || err}`, "error");
     } finally {
       rState.starting = false;
       updateDockUI();
@@ -841,13 +873,24 @@
     MT.modules.converter?.refreshBlenderScenes?.();
   }
 
+  let _logFlushRaf = 0;
+
+  function flushLogOutput() {
+    _logFlushRaf = 0;
+    const el = $("render-log-output");
+    if (!el) return;
+    el.textContent = rState.logLines.join("\n");
+    el.scrollTop = el.scrollHeight;
+    const badge = $("log-count-badge");
+    if (badge) badge.textContent = String(rState.logLines.length);
+  }
+
   function appendLog(line) {
     rState.logLines.push(line);
     if (rState.logLines.length > 400) rState.logLines.shift();
-    const el = $("render-log-output");
-    el.textContent = rState.logLines.join("\n");
-    el.scrollTop = el.scrollHeight;
-    $("log-count-badge").textContent = String(rState.logLines.length);
+    if (!_logFlushRaf) {
+      _logFlushRaf = requestAnimationFrame(flushLogOutput);
+    }
   }
 
   function updateDockUI() {
@@ -906,20 +949,35 @@
     $("dock-cur-frame-time").textContent = "Кадр: 00:00.0";
     $("dock-last-frame-time").textContent = "Прошлый: --";
 
+    let lastTimerText = "";
+    let lastCurFrameText = "";
+    let lastPrevFrameText = "";
     rState.timerHandle = setInterval(() => {
       if (!rState.running) return;
       const now = Date.now();
       const effectiveNow = rState.paused && rState.pausedAt > 0 ? rState.pausedAt : now;
       const elapsedSec = Math.max(0, (effectiveNow - rState.startedAt - rState.pausedTotalMs) / 1000);
-      $("dock-timer").textContent = MT.formatDuration(elapsedSec);
+      const timerText = MT.formatDuration(elapsedSec);
+      if (timerText !== lastTimerText) {
+        lastTimerText = timerText;
+        $("dock-timer").textContent = timerText;
+      }
       if (!rState.paused && rState.frameStartedAt > 0) {
         const curFrameSec = Math.max(0, (now - rState.frameStartedAt) / 1000);
-        $("dock-cur-frame-time").textContent = `Кадр: ${formatFrameTime(curFrameSec)}`;
+        const curText = `Кадр: ${formatFrameTime(curFrameSec)}`;
+        if (curText !== lastCurFrameText) {
+          lastCurFrameText = curText;
+          $("dock-cur-frame-time").textContent = curText;
+        }
       }
       if (rState.lastFrameTime !== null) {
-        $("dock-last-frame-time").textContent = `Прошлый: ${formatFrameTime(rState.lastFrameTime)}`;
+        const prevText = `Прошлый: ${formatFrameTime(rState.lastFrameTime)}`;
+        if (prevText !== lastPrevFrameText) {
+          lastPrevFrameText = prevText;
+          $("dock-last-frame-time").textContent = prevText;
+        }
       }
-    }, 100);
+    }, 250);
   }
 
   function stopElapsedTimer() {
@@ -1006,6 +1064,13 @@
         startElapsedTimer();
         renderScenes();
       }
+    } catch (err) {
+      rState.sceneRuntime = prevRuntime;
+      rState.logLines = prevLogs;
+      $("render-log-output").textContent = rState.logLines.length ? rState.logLines.join("\n") : "Лог появится после запуска рендера.";
+      $("log-count-badge").textContent = String(rState.logLines.length);
+      renderScenes();
+      MT.showToast(`Ошибка запуска рендера: ${err?.message || err}`, "error");
     } finally {
       rState.starting = false;
       updateDockUI();
@@ -1038,6 +1103,28 @@
     $("blender-pill").addEventListener("click", () => window.pywebview.api.open_settings_window("blender"));
     $("pill-tg-status").addEventListener("click", () => window.pywebview.api.open_settings_window("telegram"));
     $("project-search").addEventListener("input", renderProjectsList);
+    $("btn-clear-projects")?.addEventListener("click", async () => {
+      if (!MT.state.projects.length) return;
+      if (rState.running && MT.state.projects.length <= 1) {
+        MT.showToast("Нельзя удалить активный проект во время рендера", "error");
+        return;
+      }
+      const res = await window.pywebview.api.clear_recent_projects();
+      if (res?.ok) {
+        MT.state.projects = res.projects || [];
+        if (!res.kept_active) {
+          clearActiveProjectUI();
+        }
+        renderProjectsList();
+        MT.showToast(
+          res.kept_active
+            ? "Остальные проекты убраны из списка"
+            : "Список недавних проектов очищен"
+        );
+      } else if (res?.error) {
+        MT.showToast(res.error, "error");
+      }
+    });
 
     bindCollapsiblePanel("btn-toggle-quality-panel", "panel-quality");
     bindCollapsiblePanel("btn-toggle-log-panel", "panel-log");
@@ -1058,8 +1145,8 @@
     $("btn-cancel-shutdown")?.addEventListener("click", async () => {
       const res = await window.pywebview.api.cancel_pc_shutdown();
       updateShutdownBanner(false);
-      if (res?.ok) MT.showToast("Выключение ПК отменено", "success");
-      else MT.showToast(res?.error || "Выключение не было запланировано");
+      if (res?.ok) MT.showToast(res.message || "Таймер питания ПК отменён", "success");
+      else MT.showToast(res?.error || "Таймер питания не был запланирован");
     });
 
     $("btn-reload-project").addEventListener("click", async () => {
@@ -1071,61 +1158,86 @@
       }
     });
 
-    const pushOverrides = () => {
-      const ov = collectQualityOverrides();
-      MT.state.settings = { ...MT.state.settings, ...ov };
+    const pushOverridePatch = (patch) => {
+      if (!patch || typeof patch !== "object") return;
+      MT.state.settings = { ...MT.state.settings, ...patch };
       syncQualityControlsFromSettings();
-      window.pywebview.api.update_settings(ov);
+      window.pywebview.api.update_settings(patch);
     };
 
-    $("toggle-override-render").addEventListener("change", pushOverrides);
+    $("toggle-override-render").addEventListener("change", (e) => {
+      pushOverridePatch({ override_render_settings: e.target.checked });
+    });
     $("range-samples").addEventListener("input", (e) => {
       $("num-samples").value = e.target.value;
     });
-    $("range-samples").addEventListener("change", pushOverrides);
+    $("range-samples").addEventListener("change", (e) => {
+      const v = Math.min(16384, Math.max(1, Math.round(Number(e.target.value) || 128)));
+      $("num-samples").value = String(v);
+      pushOverridePatch({ samples: v });
+    });
     $("num-samples").addEventListener("change", (e) => {
       const v = Math.min(16384, Math.max(1, Math.round(Number(e.target.value) || 128)));
       $("num-samples").value = String(v);
       $("range-samples").value = String(Math.min(1024, Math.max(16, v)));
-      pushOverrides();
+      pushOverridePatch({ samples: v });
     });
 
     $("range-threshold").addEventListener("input", (e) => {
       $("val-threshold").textContent = Number(e.target.value).toFixed(3);
     });
-    $("range-threshold").addEventListener("change", pushOverrides);
-    $("chk-adaptive").addEventListener("change", pushOverrides);
+    $("range-threshold").addEventListener("change", (e) => {
+      pushOverridePatch({ adaptive_threshold: Number(e.target.value) || 0.05 });
+    });
+    $("chk-adaptive").addEventListener("change", (e) => {
+      pushOverridePatch({ use_adaptive_sampling: e.target.checked });
+    });
 
     $("range-res-pct").addEventListener("input", (e) => {
       $("val-res-pct").textContent = `${e.target.value}%`;
     });
-    $("range-res-pct").addEventListener("change", pushOverrides);
+    $("range-res-pct").addEventListener("change", (e) => {
+      pushOverridePatch({ resolution_percentage: Math.min(400, Math.max(10, Number(e.target.value) || 100)) });
+    });
 
-    $("toggle-denoise").addEventListener("change", pushOverrides);
-    $("select-denoiser").addEventListener("change", pushOverrides);
-    $("select-engine").addEventListener("change", pushOverrides);
-    $("select-render-device").addEventListener("change", pushOverrides);
-    $("select-output-format").addEventListener("change", pushOverrides);
+    $("toggle-denoise").addEventListener("change", (e) => {
+      pushOverridePatch({ use_denoising: e.target.checked });
+    });
+    $("select-denoiser").addEventListener("change", (e) => {
+      pushOverridePatch({ denoiser: e.target.value });
+    });
+    $("select-engine").addEventListener("change", (e) => {
+      pushOverridePatch({ render_engine: e.target.value });
+    });
+    $("select-render-device").addEventListener("change", (e) => {
+      pushOverridePatch({ cycles_device: e.target.value });
+    });
+    $("select-output-format").addEventListener("change", (e) => {
+      pushOverridePatch({ output_format: e.target.value });
+    });
 
     document.querySelectorAll(".chip[data-samples]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        $("num-samples").value = btn.dataset.samples;
-        $("range-samples").value = btn.dataset.samples;
-        pushOverrides();
+        const v = Number(btn.dataset.samples) || 128;
+        $("num-samples").value = String(v);
+        $("range-samples").value = String(Math.min(1024, Math.max(16, v)));
+        pushOverridePatch({ samples: v });
       });
     });
     document.querySelectorAll(".chip[data-threshold]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        $("range-threshold").value = btn.dataset.threshold;
-        $("val-threshold").textContent = Number(btn.dataset.threshold).toFixed(3);
-        pushOverrides();
+        const v = Number(btn.dataset.threshold) || 0.05;
+        $("range-threshold").value = String(Math.min(0.2, v));
+        $("val-threshold").textContent = v.toFixed(3);
+        pushOverridePatch({ adaptive_threshold: v });
       });
     });
     document.querySelectorAll(".chip[data-res]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        $("range-res-pct").value = btn.dataset.res;
-        $("val-res-pct").textContent = `${btn.dataset.res}%`;
-        pushOverrides();
+        const v = Number(btn.dataset.res) || 100;
+        $("range-res-pct").value = String(Math.min(200, Math.max(25, v)));
+        $("val-res-pct").textContent = `${v}%`;
+        pushOverridePatch({ resolution_percentage: v });
       });
     });
 
@@ -1310,7 +1422,7 @@
       if (merged.status === "rendering") {
         const curF = merged.current_frame !== undefined && merged.current_frame !== null ? merged.current_frame : 0;
         rState.lastStatusLine = `Сцена ${scIdx}/${totalScenes}: ${scName} · Кадр ${curF} (${doneF}/${totF})`;
-        if (!rState.paused) {
+        if (!rState.paused && !rState.pauseRequested) {
           $("dock-status-text").textContent = rState.lastStatusLine;
         }
       }
@@ -1398,7 +1510,12 @@
       updateMainStatusPills();
       syncQualityControlsFromSettings();
       renderProjectsList();
-      updateShutdownBanner(Boolean(MT.state.shutdownScheduled));
+      const ps = MT.state.powerState || {};
+      updateShutdownBanner(
+        Boolean(ps.scheduled ?? MT.state.shutdownScheduled),
+        ps.remaining_sec || null,
+        ps.kind || "shutdown"
+      );
       const rs = MT.state.renderStatus || {};
       if (rs.running) {
         const matched = (MT.state.projects || []).find(
@@ -1407,6 +1524,7 @@
         if (matched) showProject(matched);
         rState.running = true;
         rState.paused = Boolean(rs.paused);
+        rState.pauseRequested = Boolean(rs.pause_requested || rs.paused);
         startElapsedTimer();
         if (rs.started_at > 0) {
           rState.startedAt = Number(rs.started_at) * 1000;

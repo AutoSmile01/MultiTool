@@ -21,8 +21,10 @@
 
   const tState = {
     activeItemId: null,
+    prevActiveItemId: null,
     viewMode: "text",
     recording: false,
+    stopping: false,
     paused: false,
     transcribing: false,
     toggling: false,
@@ -31,7 +33,9 @@
     appendTargetId: null,
     pollTimer: null,
     pollSeq: 0,
+    openSeq: 0,
     saveTimer: null,
+    inFlightSave: null,
     resizeTimer: null,
   };
 
@@ -92,10 +96,13 @@
     const ttl = $("transcript-title-input");
     if (ed) ed.readOnly = Boolean(locked);
     if (ttl) ttl.readOnly = Boolean(locked);
+    document.querySelectorAll(".speaker-name-input").forEach((inp) => {
+      inp.disabled = Boolean(locked);
+    });
   }
 
   async function resetEditorToEmpty(skipFlush = false) {
-    if (tState.recording || tState.transcribing) {
+    if (tState.recording || tState.stopping || tState.transcribing) {
       MT.showToast("Дождись окончания текущей записи или расшифровки");
       return;
     }
@@ -121,19 +128,34 @@
   }
 
   // ------------------------------------------------------------------
-  // Waveform Canvas (zoom-aware crisp DPR sizing)
+  // Waveform Canvas (zoom-aware crisp DPR sizing, cached metrics/colors)
   // ------------------------------------------------------------------
+  let _waveCache = { ts: 0, zoom: 1, activeColor: "#3b82f6", idleColor: "rgba(148,163,184,0.22)", width: 0, height: 0 };
+
   function drawWaveform(levels) {
     tState.lastLevels = Array.isArray(levels) ? levels : null;
     const canvas = $("waveform-canvas");
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    const styles = getComputedStyle(document.documentElement);
-    const zoom = Math.max(0.5, parseFloat(styles.getPropertyValue("--ui-zoom")) || 1);
+    const now = performance.now();
+    if (now - _waveCache.ts > 400 || !_waveCache.width) {
+      const styles = getComputedStyle(document.documentElement);
+      const zoom = Math.max(0.5, parseFloat(styles.getPropertyValue("--ui-zoom")) || 1);
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      const width = Math.max(120, Math.floor(w || 320));
+      const height = Math.max(24, Math.floor(h || 34));
+      _waveCache = {
+        ts: now,
+        zoom,
+        activeColor: styles.getPropertyValue("--wave-color").trim() || "#3b82f6",
+        idleColor: styles.getPropertyValue("--wave-idle").trim() || "rgba(148,163,184,0.22)",
+        width,
+        height,
+      };
+    }
+    const { zoom, activeColor, idleColor, width, height } = _waveCache;
     const dpr = (window.devicePixelRatio || 1) * zoom;
-    const rect = canvas.getBoundingClientRect();
-    const width = Math.max(120, Math.floor(canvas.clientWidth || (rect.width ? rect.width / zoom : 320)));
-    const height = Math.max(24, Math.floor(canvas.clientHeight || (rect.height ? rect.height / zoom : 34)));
 
     const backingW = Math.max(1, Math.round(width * dpr));
     const backingH = Math.max(1, Math.round(height * dpr));
@@ -143,9 +165,6 @@
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
-
-    const activeColor = styles.getPropertyValue("--wave-color").trim() || "#3b82f6";
-    const idleColor = styles.getPropertyValue("--wave-idle").trim() || "rgba(148,163,184,0.22)";
 
     const count = levels.length || 56;
     const gap = 3;
@@ -182,7 +201,7 @@
   function setRecordingUI(isRecording, isPaused = false) {
     tState.recording = isRecording;
     tState.paused = isPaused;
-    setEditorReadOnly(isRecording || tState.transcribing);
+    setEditorReadOnly(isRecording || tState.stopping || tState.transcribing);
     updateTabActivity();
     $("btn-rec-mode-toggle")?.classList.toggle("hidden", isRecording || !tState.activeItemId);
 
@@ -249,7 +268,7 @@
   }
 
   async function handleRecordToggle(fromHotkey = false) {
-    if (tState.toggling) return;
+    if (tState.toggling || tState.stopping) return;
     tState.toggling = true;
     try {
       if (!tState.recording) {
@@ -261,6 +280,7 @@
         const isBackgroundHotkey = fromHotkey && MT.state.activeTool !== "transcriber";
         const useAppend = Boolean(tState.activeItemId) && !tState.forceNewRecording && !isBackgroundHotkey;
         const targetId = useAppend ? tState.activeItemId : null;
+        const savedPrevId = !useAppend ? tState.activeItemId : null;
         tState.appendTargetId = targetId;
         tState.appendPrefix = targetId ? ($("transcript-editor").value || "").trimEnd() : "";
 
@@ -271,14 +291,44 @@
           MT.showToast(res?.error || "Не удалось начать запись", "error");
           return;
         }
+        if (!useAppend) {
+          tState.prevActiveItemId = savedPrevId;
+          tState.activeItemId = null;
+          $("transcript-title-input").value = "";
+          $("transcript-editor").value = "";
+          $("transcript-meta-text").textContent = "";
+          $("transcript-segments").innerHTML = "";
+          renderSpeakersBar(null);
+          updateWordStats("");
+          renderHistory();
+        } else {
+          tState.prevActiveItemId = null;
+        }
         setTranscriptMode("text");
         setRecordingUI(true, false);
         startStatusPolling();
       } else {
         stopStatusPolling();
+        tState.stopping = true;
         setRecordingUI(false);
+        setShimmer(true, "Сохраняю запись...");
         const res = await window.pywebview.api.stop_recording_and_transcribe(fromHotkey);
         if (!res?.ok) {
+          tState.stopping = false;
+          setShimmer(false);
+          const prevAppend = tState.appendTargetId;
+          const prevPrefix = tState.appendPrefix;
+          const prevItemId = tState.prevActiveItemId;
+          tState.appendTargetId = null;
+          tState.appendPrefix = "";
+          tState.prevActiveItemId = null;
+          setEditorReadOnly(tState.recording || tState.transcribing);
+          if (prevAppend) {
+            $("transcript-editor").value = prevPrefix;
+            updateWordStats(prevPrefix);
+          } else if (prevItemId) {
+            await openHistoryItem(prevItemId, true);
+          }
           MT.showToast(res?.error || "Ошибка остановки записи", "error");
         }
       }
@@ -299,16 +349,22 @@
     if (!tState.recording) return;
     stopStatusPolling();
     await window.pywebview.api.cancel_recording();
-    if (tState.appendTargetId) {
-      $("transcript-editor").value = tState.appendPrefix;
-      updateWordStats(tState.appendPrefix);
+    const prevAppend = tState.appendTargetId;
+    const prevPrefix = tState.appendPrefix;
+    const prevItemId = tState.prevActiveItemId;
+    tState.appendTargetId = null;
+    tState.appendPrefix = "";
+    tState.prevActiveItemId = null;
+    setRecordingUI(false);
+    if (prevAppend) {
+      $("transcript-editor").value = prevPrefix;
+      updateWordStats(prevPrefix);
+    } else if (prevItemId) {
+      await openHistoryItem(prevItemId, true);
     } else {
       $("transcript-editor").value = "";
       updateWordStats("");
     }
-    tState.appendTargetId = null;
-    tState.appendPrefix = "";
-    setRecordingUI(false);
     MT.showToast("Запись отменена");
   }
 
@@ -329,6 +385,10 @@
     });
 
     $("history-count").textContent = String(MT.state.history.length);
+    const clearHistBtn = $("btn-clear-history");
+    if (clearHistBtn) {
+      clearHistBtn.classList.toggle("hidden", MT.state.history.length === 0);
+    }
     list.innerHTML = "";
 
     if (!items.length) {
@@ -399,12 +459,15 @@
   }
 
   async function openHistoryItem(id, force = false) {
-    if (!force && (tState.recording || tState.transcribing)) {
+    if (!force && (tState.recording || tState.stopping || tState.transcribing)) {
       MT.showToast("Дождись окончания текущей записи или расшифровки");
       return;
     }
+    const mySeq = ++tState.openSeq;
     if (tState.activeItemId && tState.activeItemId !== id) {
       await flushAutosave();
+      if (tState.openSeq !== mySeq) return;
+      if (!force && (tState.recording || tState.stopping || tState.transcribing)) return;
     }
     let idx = MT.state.history.findIndex((i) => i.id === id);
     if (idx < 0) return;
@@ -415,6 +478,7 @@
     if (item.segments === undefined && item.has_segments && window.pywebview?.api?.get_history_item) {
       try {
         const fullRes = await window.pywebview.api.get_history_item(id);
+        if (tState.openSeq !== mySeq) return;
         if (fullRes?.ok && fullRes.item && tState.activeItemId === id) {
           idx = MT.state.history.findIndex((i) => i.id === id);
           if (idx >= 0) MT.state.history[idx] = fullRes.item;
@@ -422,7 +486,7 @@
         }
       } catch (_) {}
     }
-    if (tState.activeItemId !== id) return;
+    if (tState.openSeq !== mySeq || tState.activeItemId !== id) return;
 
     $("transcript-title-input").value = item.title || "";
     $("transcript-editor").value = item.text || "";
@@ -639,20 +703,33 @@
   }
 
   async function flushAutosave() {
+    if (tState.inFlightSave) {
+      try {
+        await tState.inFlightSave;
+      } catch (_) {}
+    }
     if (!tState.activeItemId || !tState.saveTimer) return;
     clearTimeout(tState.saveTimer);
     tState.saveTimer = null;
     const id = tState.activeItemId;
     const text = $("transcript-editor").value;
     const title = $("transcript-title-input").value;
-    const res = await window.pywebview.api.update_transcript(id, text, title);
-    if (res?.ok && res.item) {
-      const idx = MT.state.history.findIndex((i) => i.id === id);
-      if (idx >= 0) MT.state.history[idx] = res.item;
-      renderHistory();
-      if (tState.activeItemId === id) {
-        $("save-status").textContent = `Сохранено в ${res.item.updated_at || ""}`;
+    const p = window.pywebview.api.update_transcript(id, text, title).then((res) => {
+      if (res?.ok && res.item) {
+        const idx = MT.state.history.findIndex((i) => i.id === id);
+        if (idx >= 0) MT.state.history[idx] = res.item;
+        renderHistory();
+        if (tState.activeItemId === id) {
+          $("save-status").textContent = `Сохранено в ${res.item.updated_at || ""}`;
+        }
       }
+      return res;
+    });
+    tState.inFlightSave = p;
+    try {
+      await p;
+    } finally {
+      if (tState.inFlightSave === p) tState.inFlightSave = null;
     }
   }
 
@@ -676,7 +753,7 @@
       if (!scheduledId || tState.activeItemId !== scheduledId) return;
       const text = $("transcript-editor").value;
       const title = $("transcript-title-input").value;
-      window.pywebview.api.update_transcript(scheduledId, text, title).then((res) => {
+      const p = window.pywebview.api.update_transcript(scheduledId, text, title).then((res) => {
         if (res?.ok && res.item) {
           const idx = MT.state.history.findIndex((i) => i.id === scheduledId);
           if (idx >= 0) MT.state.history[idx] = res.item;
@@ -687,7 +764,10 @@
             $("save-status").textContent = `Сохранено в ${res.item.updated_at || ""}`;
           }
         }
+      }).catch(() => {}).finally(() => {
+        if (tState.inFlightSave === p) tState.inFlightSave = null;
       });
+      tState.inFlightSave = p;
     }, 450);
   }
 
@@ -704,6 +784,55 @@
   function bindEvents() {
     $("btn-new-session").addEventListener("click", () => resetEditorToEmpty(false));
     $("history-search").addEventListener("input", renderHistory);
+
+    let clearHistPending = false;
+    let clearHistTimer = null;
+    const resetClearHistConfirm = () => {
+      clearHistPending = false;
+      clearTimeout(clearHistTimer);
+      clearHistTimer = null;
+      const btn = $("btn-clear-history");
+      if (btn) {
+        btn.textContent = "Очистить";
+        btn.classList.remove("confirming");
+      }
+    };
+    $("btn-clear-history")?.addEventListener("click", async () => {
+      if (!MT.state.history.length) return;
+      if (tState.recording || tState.stopping || tState.transcribing) {
+        MT.showToast("Дождись окончания текущей записи или расшифровки", "error");
+        return;
+      }
+      const btn = $("btn-clear-history");
+      if (!clearHistPending) {
+        clearHistPending = true;
+        if (btn) {
+          btn.textContent = "Точно?";
+          btn.classList.add("confirming");
+        }
+        MT.showToast("Нажми ещё раз в течение 4 сек для очистки всей истории");
+        clearTimeout(clearHistTimer);
+        clearHistTimer = setTimeout(resetClearHistConfirm, 4000);
+        return;
+      }
+      resetClearHistConfirm();
+      if (tState.saveTimer) {
+        clearTimeout(tState.saveTimer);
+        tState.saveTimer = null;
+      }
+      const res = await window.pywebview.api.clear_history();
+      if (res?.ok) {
+        MT.state.history = res.history || [];
+        if (tState.activeItemId) {
+          await resetEditorToEmpty(true);
+        } else {
+          renderHistory();
+        }
+        MT.showToast("История расшифровок очищена");
+      } else if (res?.error) {
+        MT.showToast(res.error, "error");
+      }
+    });
     $("hw-indicator").addEventListener("click", () => window.pywebview.api.open_settings_window("engine"));
 
     $("btn-rec-main").addEventListener("click", () => handleRecordToggle(false));
@@ -778,7 +907,8 @@
 
     document.querySelectorAll("[data-export]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (!tState.activeItemId) {
+        const targetId = tState.activeItemId;
+        if (!targetId) {
           MT.showToast("Сначала выбери или запиши расшифровку");
           return;
         }
@@ -789,16 +919,19 @@
           const raw = kind.replace("quick-", "");
           const forceTs = raw.endsWith("-ts") ? true : null;
           const fmt = raw.replace("-ts", "");
-          res = await window.pywebview.api.save_to_default_folder(tState.activeItemId, fmt, forceTs);
+          res = await window.pywebview.api.save_to_default_folder(targetId, fmt, forceTs);
           if (res?.ok && res.item) {
-            const idx = MT.state.history.findIndex((i) => i.id === tState.activeItemId);
+            const resId = res.item.id || targetId;
+            const idx = MT.state.history.findIndex((i) => i.id === resId);
             if (idx >= 0) MT.state.history[idx] = res.item;
-            $("save-status").textContent = `Сохранено: ${res.path}`;
+            if (tState.activeItemId === resId) {
+              $("save-status").textContent = `Сохранено: ${res.path}`;
+            }
           }
         } else {
           const forceTs = kind.endsWith("-ts") ? true : null;
           const fmt = kind.replace("-ts", "");
-          res = await window.pywebview.api.export_transcript(tState.activeItemId, fmt, forceTs);
+          res = await window.pywebview.api.export_transcript(targetId, fmt, forceTs);
         }
         if (res && res.ok) MT.showToast("Файл сохранён", "success");
         else if (res && !res.cancelled) MT.showToast(res.error || "Ошибка сохранения", "error");
@@ -806,6 +939,7 @@
     });
 
     const scheduleWaveResize = () => {
+      _waveCache.ts = 0;
       if (tState._waveResizeRaf) return;
       tState._waveResizeRaf = requestAnimationFrame(() => {
         tState._waveResizeRaf = 0;
@@ -827,28 +961,30 @@
 
   async function onBackendEvent(eventName, payload) {
     if (eventName === "apply_replacements_now") {
-      if (tState.recording || tState.transcribing) return;
+      if (tState.recording || tState.stopping || tState.transcribing) return;
       const rules = MT.state.settings.word_replacements || [];
       const currentText = $("transcript-editor").value || "";
       if (!rules.length) return;
 
-      if (tState.activeItemId && typeof window.pywebview?.api?.apply_replacements_to_item === "function") {
-        if (tState.saveTimer) {
-          clearTimeout(tState.saveTimer);
-          tState.saveTimer = null;
+      const targetId = tState.activeItemId;
+      if (targetId && typeof window.pywebview?.api?.apply_replacements_to_item === "function") {
+        // Flush pending title/text autosave first so unsaved title changes are preserved
+        await flushAutosave();
+        if (tState.activeItemId !== targetId || tState.recording || tState.stopping || tState.transcribing) {
+          return;
         }
-        const res = await window.pywebview.api.apply_replacements_to_item(
-          tState.activeItemId,
-          currentText
-        );
+        const latestText = $("transcript-editor").value || "";
+        const res = await window.pywebview.api.apply_replacements_to_item(targetId, latestText);
         if (res?.ok && res.item) {
           const idx = MT.state.history.findIndex((i) => i.id === res.item.id);
           if (idx >= 0) MT.state.history[idx] = res.item;
-          $("transcript-editor").value = res.item.text || "";
-          updateWordStats(res.item.text || "");
-          renderSegments(res.item.segments || [], res.item.speakers || {});
+          if (tState.activeItemId === res.item.id) {
+            $("transcript-editor").value = res.item.text || "";
+            updateWordStats(res.item.text || "");
+            renderSegments(res.item.segments || [], res.item.speakers || {});
+            $("save-status").textContent = "Сохранено";
+          }
           renderHistory();
-          $("save-status").textContent = "Сохранено";
           MT.showToast("Замены применены и сохранены", "success");
         } else if (res?.error) {
           MT.showToast(res.error, "error");
@@ -887,6 +1023,23 @@
     }
 
     if (eventName === "transcribe_start") {
+      // Flush unsaved edits (e.g. when a media file is dropped while editing a transcript)
+      if (tState.activeItemId && tState.saveTimer) {
+        const pendingId = tState.activeItemId;
+        const pendingText = $("transcript-editor").value;
+        const pendingTitle = $("transcript-title-input").value;
+        clearTimeout(tState.saveTimer);
+        tState.saveTimer = null;
+        window.pywebview.api.update_transcript(pendingId, pendingText, pendingTitle).then((res) => {
+          if (res?.ok && res.item) {
+            const idx = MT.state.history.findIndex((i) => i.id === pendingId);
+            if (idx >= 0) MT.state.history[idx] = res.item;
+            renderHistory();
+          }
+        }).catch(() => {});
+      }
+      tState.stopping = false;
+      tState.prevActiveItemId = null;
       tState.transcribing = true;
       setEditorReadOnly(true);
       updateTabActivity();
@@ -940,10 +1093,30 @@
     }
 
     if (eventName === "transcribe_done") {
+      const item = payload.item;
+      const isBg = Boolean(payload.background);
+      if (isBg && (tState.recording || tState.stopping || tState.transcribing || tState.saveTimer)) {
+        if (item) {
+          const idx = MT.state.history.findIndex((i) => i.id === item.id);
+          if (idx >= 0) MT.state.history[idx] = item;
+          else MT.state.history.unshift(item);
+          if (MT.state.history.length > 300) MT.state.history.length = 300;
+          renderHistory();
+          MT.showToast(
+            item.source_type === "telegram"
+              ? "Telegram-расшифровка добавлена в историю"
+              : "Диктовка добавлена в историю",
+            "success"
+          );
+        }
+        return;
+      }
+
+      tState.stopping = false;
+      tState.prevActiveItemId = null;
       tState.transcribing = false;
       setEditorReadOnly(tState.recording);
       updateTabActivity();
-      const item = payload.item;
       $("progress-banner").classList.add("hidden");
       setShimmer(false);
       tState.appendTargetId = null;
@@ -953,10 +1126,12 @@
           const idx = MT.state.history.findIndex((i) => i.id === item.id);
           if (idx >= 0) MT.state.history[idx] = item;
           else MT.state.history.unshift(item);
+          if (MT.state.history.length > 300) MT.state.history.length = 300;
           openHistoryItem(item.id, true);
           MT.showToast("Текст дополнен", "success");
         } else {
           MT.state.history.unshift(item);
+          if (MT.state.history.length > 300) MT.state.history.length = 300;
           openHistoryItem(item.id, true);
           MT.showToast("Готово, можно копировать", "success");
         }
@@ -965,15 +1140,19 @@
     }
 
     if (eventName === "transcribe_error") {
+      tState.stopping = false;
+      tState.prevActiveItemId = null;
       tState.transcribing = false;
       setEditorReadOnly(tState.recording);
       updateTabActivity();
       $("progress-banner").classList.add("hidden");
       setShimmer(false);
-      if (tState.appendTargetId && tState.appendPrefix) {
+      if (tState.appendTargetId) {
         $("transcript-editor").value = tState.appendPrefix;
         updateWordStats(tState.appendPrefix);
       } else if (!tState.activeItemId) {
+        $("transcript-editor").value = "";
+        updateWordStats("");
         $("transcript-meta-text").textContent = "";
       }
       tState.appendTargetId = null;

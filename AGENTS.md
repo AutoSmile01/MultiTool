@@ -4,11 +4,11 @@ description: Главная ИИ-документация проекта MultiTo
 
 # MultiTool - ИИ-справочник проекта
 
-Десктопный мультитул под Windows x64 с верхней панелью рабочих пространств (в стиле Blender Workspaces), единым окном настроек, системой CSS-тем и удалённым управлением через Telegram (чат-бот + Mini App через Cloudflare Quick/Named Tunnel).
+Десктопный мультитул под Windows x64 с верхней панелью рабочих пространств (в стиле Blender Workspaces), единым окном настроек, системой CSS-тем и удалённым управлением через Telegram-бота.
 
 ## 1. Состав инструментов
 
-1. **Blender Рендер (`render`)** - чтение `.blend`, последовательный рендер сцен (под Win32 Job Object), переопределение качества (сэмплы, Adaptive Sampling, разрешение, деноиз, Cycles/EEVEE, GPU/CPU, формат), двухэтапная пауза между кадрами, Frame Checker (поиск пропусков и битых кадров + дорендер), действия после финиша (звук, папка, сон, выключение ПК), Telegram-бот и Mini App.
+1. **Blender Рендер (`render`)** - чтение `.blend`, последовательный рендер сцен (под Win32 Job Object), переопределение качества (сэмплы, Adaptive Sampling, разрешение, деноиз, Cycles/EEVEE, GPU/CPU, формат), двухэтапная пауза между кадрами, Frame Checker (поиск пропусков и битых кадров + дорендер), действия после финиша (звук, папка, сон, выключение ПК), Telegram-бот.
 2. **Аудио в текст (`transcriber`)** - запись с микрофона (`sounddevice`) и расшифровка медиафайлов локально через `faster-whisper` (`CTranslate2`, CUDA/CPU с автовыгрузкой VRAM при простое и перед рендером), режим «Диктовка в курсор» (Push-to-Type: отдельный хоткей, отмена по `Esc`, плавающий HUD `WS_EX_NOACTIVATE`, вставка через `SendInput` с восстановлением буфера), «Карманный Whisper» в Telegram-боте (голосовые/кружки/аудио/видео до 20 МБ, очередь, подписи `ru/en/srt/speakers`, кнопки `TXT/SRT/Спикеры`, `/whisper`), скользящее окно live-предпросмотра (34 сек), диаризация (`WeSpeaker ResNet34-LM` ONNX + fallback), автозамена слов, мульти-хоткей (`Win32 RegisterHotKey`), история (до 300 записей, sidecar `data/history/<id>.json`) и экспорт (`.txt`, `.md`, `.srt`).
 3. **Просмотр (`viewer`)** - Lookdev-вьюер: A/B сравнение рендеров (выбор сразу 2 кадров, плавающая кнопка `+ Выбрать кадр B/A`, режимы `Шторка / Рядом / Разница`, blink-переключение `1`/`2`, зум к курсору, переключение каналов `RGB / Alpha matte / Luma`, EXR/HDR tone mapping `Reinhard / Clamp`) и Flipbook-проигрыватель секвенций через защищённый allowlist HTTP-сервер (`/img`, `/media`, `/video_frame`).
 4. **Конвертер (`converter`)** - 3 режима (`Фото`, `Видео и секвенции`, `Аудио`), верхняя панель `Из -> В` в стиле онлайн-конвертеров, 29 пресетов с фильтрацией по категориям и закреплением избранных (`converter_favorite_presets`), живой предпросмотр выбранного файла во всех режимах (`Исходник | Результат`, `<video>`, скраббер секвенций, `<audio>`), 12 форматов фото (`PNG/JPEG/WebP/AVIF/TIFF/BMP/ICO/GIF/TGA/DDS/QOI/PDF` + ресайз + удаление фона `u2netp.onnx` + палитра HEX/RGB), 19 пресетов видео/анимации/извлечения аудио (`MP4 H.264/H.265/AV1`, `MKV`, `MOV`, `ProRes 422 HQ/4444` с альфой, `WebM VP9/AV1` с альфой, `AVI`, `GIF`, `WebP anim`, `MP3/WAV/FLAC/M4A/AAC/OGG/Opus`) и 7 форматов пакетной конвертации аудио.
@@ -19,9 +19,9 @@ description: Главная ИИ-документация проекта MultiTo
 Читай эти файлы по мере задачи, не перегружая контекст лишним:
 
 - `docs/ai/ARCHITECTURE.md` - карта модулей, ответственность сервисов, потоки, блокировки, жизненный цикл запуска/выхода, схемы JSON в `data/`, маршрутизация Drag & Drop.
-- `docs/ai/CONTRACTS.md` - белый список `JSBridgeFacade` (`_JS_EXPOSED_METHODS`), все события `window.__onBackendEvent`, протокол Blender `@@RQ@@`, Telegram-бот, REST API Mini App, локальный HTTP-сервер Viewer (`/img`, `/media`, `/video_frame`).
-- `docs/ai/TOOLS_AND_UI.md` - устройство фронтенда всех 4 инструментов, откреплённое окно `#settings`, система 10 CSS-тем, Container Queries и `--ui-zoom`, `miniapp.html`, сборка `MultiTool.exe` и GitHub Actions.
-- `docs/ai/AUDIT.md` - реестр аудита и статус исправлений (76 открытых пунктов нового аудита: 3 P0, 26 P1, 33 P2, 14 P3; плюс 88 закрытых в архиве).
+- `docs/ai/CONTRACTS.md` - белый список `JSBridgeFacade` (`_JS_EXPOSED_METHODS`), все события `window.__onBackendEvent`, протокол Blender `@@RQ@@`, Telegram-бот, локальный HTTP-сервер Viewer (`/img`, `/media`, `/video_frame`).
+- `docs/ai/TOOLS_AND_UI.md` - устройство фронтенда всех 5 инструментов, откреплённое окно `#settings`, система 10 CSS-тем, Container Queries и `--ui-zoom`, сборка `MultiTool.exe` и GitHub Actions.
+- `docs/ai/AUDIT.md` - реестр аудита и статус исправлений (0 открытых дефектов: все пункты Раундов 1, 2 и 3 закрыты, 92/92 автотеста).
 
 ## 3. Стек, окружение и базовые команды (Windows PowerShell 5.1)
 
@@ -65,8 +65,6 @@ MultiTool/
     diarizer.py                    # SpeakerDiarizer (WeSpeaker ResNet34-LM ONNX + UPGMA cosine clustering)
     telegram_bot.py                # TelegramRemoteBot (long-polling, inline-панель, браузер диска, питание ПК)
     telegram_notifier.py           # Клиент Telegram Bot API (HTTPSConnection для getUpdates + multipart + HTML-truncate)
-    webapp_server.py               # MiniAppServer (127.0.0.1 HTTP, HMAC-SHA256 initData, REST /api/*, PNG transcode)
-    tunnel.py                      # CloudflareTunnelManager (Quick Tunnel + Named Tunnel + Job Object)
     system_utils.py                # SingleInstanceGuard, Win32 Job Object, UNC guard, автозагрузка, сон/выключение, диски
     window_utils.py                # Иконки Win32/WinForms, Taskbar relaunch, буфер обмена, WindowEventDispatcher
     hotkey_manager.py              # HotkeyManager (мульти-хоткей Win32 RegisterHotKey + Esc-отмена диктовки)
@@ -91,7 +89,6 @@ MultiTool/
       viewer.js                    # MT.modules.viewer
       converter.js                 # MT.modules.converter
       upscaler.js                  # MT.modules.upscaler
-      miniapp.html                 # Автономный однофайловый клиент Telegram Mini App
     assets/
       launcher.cs / generate_icon.py / icon.{ico,png,svg}
   themes/*.css                     # 10 встроенных CSS-тем с шапкой @name / @category / @desc
@@ -110,12 +107,11 @@ MultiTool/
 ### Контракты между Python и JS
 - **Белый список JS-API:** любой новый метод для вызова из JS нужно добавить в `_JS_EXPOSED_METHODS` в `app/api.py`, иначе `JSBridgeFacade` не откроет его для `window.pywebview.api`.
 - **Глобальное пространство фронтенда:** `app.js` создаёт `window.MT` и роутер `window.__onBackendEvent(eventName, payload)`. Модули в `MT.modules.{render,transcriber,viewer,converter}` реализуют `init()`, `onBackendEvent()`, опционально `onSettingsUpdated()`, `onActivated()`, `onDeactivated()`.
-- **Изменение настроек:** любую новую настройку добавляй сразу в `DEFAULT_SETTINGS` (`config.py`), `sanitize_settings_patch` (`render_domain.py`), при необходимости `ALLOWED_REMOTE_SETTINGS` (`render_domain.py`) и UI (`index.html` + `app.js` / `miniapp.html`).
+- **Изменение настроек:** любую новую настройку добавляй сразу в `DEFAULT_SETTINGS` (`config.py`), `sanitize_settings_patch` (`render_domain.py`) и UI (`index.html` + `app.js`).
 - **Удалённое изменение сцен:** всегда пропускать через `sanitize_remote_scenes` (`app/render_domain.py`).
 
 ### Безопасность
-- **Секреты:** в `data/settings.json` хранятся `telegram_bot_token`, `telegram_chat_id`, `cloudflare_tunnel_token`. Никогда не логировать токены в UI/ошибках; `TUNNEL_TOKEN` передаётся в `cloudflared` через env, не в CLI.
-- **Mini App Auth:** все `/api/*` эндпоинты `MiniAppServer` требуют валидную HMAC-SHA256 подпись `X-Telegram-Init-Data` и совпадение `user.id == telegram_chat_id`.
+- **Секреты:** в `data/settings.json` хранятся `telegram_bot_token` и `telegram_chat_id`. Никогда не логировать токены в UI/ошибках.
 - **Viewer HTTP:** слушает `127.0.0.1`, проверяет `token` (`secrets.compare_digest`), блокирует UNC-пути и отдаёт только файлы/папки из allowlist (`_allowed_files` / `_allowed_dirs`). `get_server_info()` не раскрывает `token`.
 - **Границы путей:** удалённые файловые операции проверяют `is_unc_path()` и `is_path_within_root()` до обращения к ФС.
 

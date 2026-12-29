@@ -1,6 +1,7 @@
 """Thin JS-API facade for pywebview coordinating Appearance, Render, Transcriber, and Telegram services."""
 from __future__ import annotations
 
+import copy
 import threading
 from pathlib import Path
 from typing import Any
@@ -24,19 +25,23 @@ from .render_domain import sanitize_settings_patch
 from .services.appearance_service import AppearanceService
 from .services.converter_service import ConverterService
 from .services.render_service import RenderService
+from .services.stats_service import StatsService
 from .services.transcriber_service import MEDIA_EXTENSIONS, TranscriberService
 from .services.upscaler_service import UpscalerService
 from .services.viewer_service import ViewerService
-from .system_utils import is_autostart_enabled, set_autostart
+from .system_utils import (
+    build_autostart_command,
+    get_autostart_command,
+    is_autostart_enabled,
+    is_unc_path,
+    set_autostart,
+)
 from .telegram_bot import TelegramRemoteBot
 from .telegram_notifier import (
     detect_telegram_chat_id,
     send_telegram_message,
-    set_chat_menu_button,
 )
 from .transcriber import AVAILABLE_MODELS
-from .tunnel import CloudflareTunnelManager
-from .webapp_server import MiniAppServer
 from .window_utils import (
     WindowEventDispatcher,
     apply_window_icon,
@@ -67,6 +72,11 @@ _JS_EXPOSED_METHODS: tuple[str, ...] = (
     "upload_font",
     "delete_font",
     "copy_to_clipboard",
+    "get_all_stats",
+    "reset_stats",
+    # PC Power Timer
+    "schedule_pc_power",
+    "get_power_state",
     # Render Queue
     "refresh_blender_installations",
     "pick_blender_exe",
@@ -77,6 +87,7 @@ _JS_EXPOSED_METHODS: tuple[str, ...] = (
     "load_blend_project",
     "save_project_scenes",
     "delete_recent_project",
+    "clear_recent_projects",
     "apply_base_folder_to_scenes",
     "start_render",
     "toggle_pause",
@@ -85,14 +96,12 @@ _JS_EXPOSED_METHODS: tuple[str, ...] = (
     "cancel_pc_shutdown",
     "check_scene_frames",
     "render_specific_frames",
-    # Telegram / Mini App
+    # Telegram
     "pick_telegram_projects_dir",
     "clear_telegram_projects_dir",
     "telegram_detect_chat_id",
     "telegram_send_test",
     "get_telegram_bot_status",
-    "get_miniapp_status",
-    "restart_miniapp_tunnel",
     # Voice Transcriber
     "list_devices",
     "apply_replacements_to_open_text",
@@ -112,6 +121,7 @@ _JS_EXPOSED_METHODS: tuple[str, ...] = (
     "update_transcript",
     "rename_speaker",
     "delete_history_item",
+    "clear_history",
     "save_to_default_folder",
     "export_transcript",
     # Viewer / Lookdev
@@ -175,6 +185,7 @@ class MultiToolAPI:
         self,
         *,
         started_minimized: bool = False,
+        started_from_autostart: bool = False,
         initial_settings: dict[str, Any] | None = None,
     ) -> None:
         ensure_directories()
@@ -182,9 +193,12 @@ class MultiToolAPI:
         self._settings_window: webview.Window | None = None
         self._settings_win_lock = threading.Lock()
         self._tray: Any = None
+        self._show_window_cb: Any = None
         self._started_minimized = bool(started_minimized)
+        self._started_from_autostart = bool(started_from_autostart or started_minimized)
         self._web_url: str = ""
         self._state_lock = threading.RLock()
+        self._tg_config_lock = threading.RLock()
         self._shutdown_lock = threading.Lock()
         self._shutdown_done = False
         self._emit_dispatcher = WindowEventDispatcher()
@@ -193,8 +207,17 @@ class MultiToolAPI:
             dict(initial_settings) if isinstance(initial_settings, dict) else load_settings()
         )
         self._settings["autostart_windows"] = is_autostart_enabled()
+        if self._settings["autostart_windows"]:
+            try:
+                want_min = bool(self._settings.get("start_minimized_to_tray", False))
+                expected_cmd = build_autostart_command(minimized=want_min)
+                if get_autostart_command() != expected_cmd:
+                    set_autostart(True, minimized=want_min)
+            except Exception:
+                pass
 
         # Domain services
+        self._stats = StatsService(self)
         self._appearance = AppearanceService()
         self._render = RenderService(self)
         self._transcriber = TranscriberService(self)
@@ -202,21 +225,21 @@ class MultiToolAPI:
         self._converter = ConverterService(self)
         self._upscaler = UpscalerService(self)
 
-        # Telegram remote control + Mini App HTTP server + Cloudflare Quick Tunnel
-        self._tg_bot = TelegramRemoteBot(self)
-        self._webapp_server = MiniAppServer(self)
-        self._tunnel = CloudflareTunnelManager(
-            on_state_change=self._on_tunnel_state_change,
-            on_url_ready=self._on_tunnel_url_ready,
+        # One-time migration of legacy history/projects counts into persistent data/stats.json
+        self._stats.seed_transcriber_from_history(
+            self._transcriber.compute_history_stats(exclude_dictation=True)
         )
-        self._last_menu_signature: tuple[str, str, str] = ("", "", "")
+        self._stats.seed_render_projects(len(self._render.get_projects_snapshot()))
+
+        # Telegram remote control
+        self._tg_bot = TelegramRemoteBot(self)
 
         self._configure_telegram_bot(
             notify_startup=bool(
-                self._started_minimized and self._settings.get("telegram_notify_on_startup", False)
+                (self._started_from_autostart or self._started_minimized)
+                and self._settings.get("telegram_notify_on_startup", False)
             )
         )
-        self._configure_miniapp()
 
         self._hotkey = HotkeyManager(
             self._on_global_hotkey,
@@ -240,6 +263,22 @@ class MultiToolAPI:
 
     def bind_tray(self, tray: Any) -> None:
         self._tray = tray
+
+    def bind_show_window_callback(self, cb: Any) -> None:
+        self._show_window_cb = cb
+
+    def show_main_window(self) -> dict[str, Any]:
+        cb = self._show_window_cb
+        if callable(cb):
+            try:
+                cb()
+                return {"ok": True}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        if self._window is not None:
+            bring_window_to_front(self._window)
+            return {"ok": True}
+        return {"ok": False, "error": "Главное окно ещё не создано"}
 
     def set_web_url(self, url: str) -> None:
         self._web_url = url
@@ -410,11 +449,7 @@ class MultiToolAPI:
         except Exception:
             pass
         try:
-            self._tunnel.stop(emit_if_already_stopped=False)
-        except Exception:
-            pass
-        try:
-            self._webapp_server.stop()
+            self._transcriber.shutdown()
         except Exception:
             pass
         try:
@@ -427,10 +462,6 @@ class MultiToolAPI:
             pass
         try:
             self._hotkey.stop()
-        except Exception:
-            pass
-        try:
-            self._transcriber.shutdown()
         except Exception:
             pass
         try:
@@ -449,100 +480,18 @@ class MultiToolAPI:
         release_allocated_icons()
 
     # ------------------------------------------------------------------
-    # Telegram & Mini App Coordination
+    # Telegram Coordination
     # ------------------------------------------------------------------
     def _configure_telegram_bot(self, *, notify_startup: bool = False) -> None:
-        s = self.get_settings_snapshot()
-        self._tg_bot.configure(
-            enabled=bool(s.get("telegram_enabled")),
-            remote_enabled=bool(s.get("telegram_remote_enabled", True)),
-            token=str(s.get("telegram_bot_token") or ""),
-            chat_id=str(s.get("telegram_chat_id") or ""),
-            notify_startup=notify_startup,
-        )
-
-    def _sync_menu_button_async(self, token: str, chat_id: str, url: str | None) -> None:
-        sig = (token, chat_id, str(url or ""))
-        with self._state_lock:
-            if sig == self._last_menu_signature:
-                return
-            self._last_menu_signature = sig
-
-        def _worker() -> None:
-            res = set_chat_menu_button(token, chat_id, text="Пульт", web_app_url=url)
-            if not res.get("ok"):
-                # Clear signature on transient error so next update can retry
-                with self._state_lock:
-                    if self._last_menu_signature == sig:
-                        self._last_menu_signature = ("", "", "")
-
-        threading.Thread(target=_worker, daemon=True, name="MultiTool-MenuBtnSync").start()
-
-    def _on_tunnel_state_change(self, state: dict[str, Any]) -> None:
-        if state.get("status") != "online":
-            self._tg_bot.set_miniapp_url("")
-        self._emit("miniapp_status", state, target="all")
-
-    def _on_tunnel_url_ready(self, url: str) -> None:
-        self._tg_bot.set_miniapp_url(url)
-        s = self.get_settings_snapshot()
-        token = str(s.get("telegram_bot_token") or "").strip()
-        chat_id = str(s.get("telegram_chat_id") or "").strip()
-        if token and chat_id:
-            self._sync_menu_button_async(token, chat_id, url)
-
-    def _configure_miniapp(
-        self,
-        *,
-        reset_menu_if_disabled: bool = False,
-        prev_token: str = "",
-        prev_chat_id: str = "",
-        force_restart_tunnel: bool = False,
-    ) -> None:
-        s = self.get_settings_snapshot()
-        token = str(s.get("telegram_bot_token") or "").strip()
-        chat_id = str(s.get("telegram_chat_id") or "").strip()
-        cf_token = str(s.get("cloudflare_tunnel_token") or "").strip()
-        cf_url = str(s.get("cloudflare_tunnel_url") or "").strip()
-        want = bool(
-            s.get("telegram_enabled")
-            and s.get("telegram_remote_enabled", True)
-            and s.get("telegram_miniapp_enabled", True)
-            and token
-            and chat_id
-        )
-        if want:
-            port = self._webapp_server.start()
-            cur = self._tunnel.get_state()
-            if force_restart_tunnel or not self._tunnel.is_active_or_retrying():
-                self._tunnel.start(port, tunnel_token=cf_token, tunnel_url=cf_url)
-            elif cur.get("status") == "online" and cur.get("url"):
-                # Token or chat_id may have changed while tunnel stayed online -> re-sync menu button
-                self._tg_bot.set_miniapp_url(str(cur["url"]))
-                self._sync_menu_button_async(token, chat_id, str(cur["url"]))
-        else:
-            self._tg_bot.set_miniapp_url("")
-            self._tunnel.stop(emit_if_already_stopped=False)
-            self._webapp_server.stop()
-            if reset_menu_if_disabled:
-                reset_tok = token or str(prev_token or "").strip()
-                reset_cid = chat_id or str(prev_chat_id or "").strip()
-                if reset_tok and reset_cid:
-                    self._sync_menu_button_async(reset_tok, reset_cid, None)
-        self._emit("miniapp_status", self.get_miniapp_status(), target="all")
-
-    def get_miniapp_status(self) -> dict[str, Any]:
-        st = self._tunnel.get_state()
-        st["local_port"] = self._webapp_server.port
-        return st
-
-    def restart_miniapp_tunnel(self) -> dict[str, Any]:
-        self._tg_bot.set_miniapp_url("")
-        with self._state_lock:
-            self._last_menu_signature = ("", "", "")
-        self._tunnel.stop(emit_if_already_stopped=False)
-        self._configure_miniapp()
-        return {"ok": True, "status": self.get_miniapp_status()}
+        with self._tg_config_lock:
+            s = self.get_settings_snapshot()
+            self._tg_bot.configure(
+                enabled=bool(s.get("telegram_enabled")),
+                remote_enabled=bool(s.get("telegram_remote_enabled", True)),
+                token=str(s.get("telegram_bot_token") or ""),
+                chat_id=str(s.get("telegram_chat_id") or ""),
+                notify_startup=notify_startup,
+            )
 
     def get_telegram_bot_status(self) -> dict[str, Any]:
         return self._tg_bot.get_state()
@@ -559,18 +508,27 @@ class MultiToolAPI:
         with self._state_lock:
             return dict(self._settings)
 
+    def get_all_stats(self) -> dict[str, Any]:
+        return self._stats.get_snapshot()
+
+    def emit_stats_updated(self) -> None:
+        self._emit("stats_updated", {"stats": self.get_all_stats()}, target="settings")
+
+    def reset_stats(self) -> dict[str, Any]:
+        self._stats.reset()
+        return {"ok": True, "stats": self.get_all_stats()}
+
     def get_settings_initial_state(self) -> dict[str, Any]:
         with self._state_lock:
             self._settings["autostart_windows"] = is_autostart_enabled()
             settings_snap = dict(self._settings)
         return {
             "settings": settings_snap,
-            "stats": self._transcriber.compute_history_stats(),
+            "stats": self.get_all_stats(),
             "themes": self._appearance.get_themes(),
             "fonts": self._appearance.get_fonts(),
             "blender_installations": self._render.get_blender_installs(force=False),
             "telegram_bot_status": self._tg_bot.get_state(),
-            "miniapp_status": self.get_miniapp_status(),
             "devices": self._transcriber.list_devices(),
             "models": AVAILABLE_MODELS,
             "hardware": self._transcriber.get_hardware_cached(),
@@ -586,19 +544,20 @@ class MultiToolAPI:
         with self._state_lock:
             self._settings["autostart_windows"] = is_autostart_enabled()
             settings_snap = dict(self._settings)
+        power_state = self._render.get_power_state()
         return {
             "settings": settings_snap,
             "projects": self._render.get_projects_snapshot(),
             "history": self._transcriber.compact_history_list(),
-            "stats": self._transcriber.compute_history_stats(),
+            "stats": self.get_all_stats(),
             "themes": self._appearance.get_themes(),
             "fonts": self._appearance.get_fonts(),
             "blender_installations": self._render.get_blender_installs(force=False),
             "render_status": self._render.get_render_status(),
-            "shutdown_scheduled": self._render.is_shutdown_scheduled(),
-            "shutdown_kind": self._render.get_scheduled_power_kind(),
+            "shutdown_scheduled": bool(power_state.get("scheduled")),
+            "shutdown_kind": str(power_state.get("kind") or ""),
+            "power_state": power_state,
             "telegram_bot_status": self._tg_bot.get_state(),
-            "miniapp_status": self.get_miniapp_status(),
             "hardware": self._transcriber.get_hardware_cached(),
             "viewer_server": self._viewer.get_server_info(),
             "bg_model_status": self._converter.get_bg_model_status(),
@@ -631,15 +590,14 @@ class MultiToolAPI:
                         break
 
         cur_snap = self.get_settings_snapshot()
-        prev_tg_token = str(cur_snap.get("telegram_bot_token") or "").strip()
-        prev_tg_chat = str(cur_snap.get("telegram_chat_id") or "").strip()
+        autostart_err = ""
         if "autostart_windows" in patch_clean or "start_minimized_to_tray" in patch_clean:
             want_auto = bool(
                 patch_clean.get("autostart_windows", cur_snap.get("autostart_windows", False))
             )
             want_min = bool(
                 patch_clean.get(
-                    "start_minimized_to_tray", cur_snap.get("start_minimized_to_tray", True)
+                    "start_minimized_to_tray", cur_snap.get("start_minimized_to_tray", False)
                 )
             )
             if "autostart_windows" in patch_clean or want_auto:
@@ -648,9 +606,12 @@ class MultiToolAPI:
                     patch_clean["autostart_windows"] = bool(reg_res.get("enabled", want_auto))
                 else:
                     patch_clean["autostart_windows"] = is_autostart_enabled()
+                    autostart_err = str(reg_res.get("error") or "Не удалось обновить автозапуск Windows")
 
         with self._state_lock:
-            self._settings = save_settings({**self._settings, **patch_clean})
+            merged = {**self._settings, **patch_clean}
+            saved = save_settings(merged)
+            self._settings = dict(saved)
             snapshot = dict(self._settings)
 
         hk_keys = {"hotkey_enabled", "hotkey_combo", "dictation_enabled", "dictation_hotkey"}
@@ -662,27 +623,19 @@ class MultiToolAPI:
         tg_keys = {
             "telegram_enabled",
             "telegram_remote_enabled",
-            "telegram_miniapp_enabled",
             "telegram_bot_token",
             "telegram_chat_id",
-            "cloudflare_tunnel_token",
-            "cloudflare_tunnel_url",
         }
         if tg_keys.intersection(patch_clean.keys()):
-            cf_changed = bool(
-                {"cloudflare_tunnel_token", "cloudflare_tunnel_url"}.intersection(patch_clean.keys())
-            )
             self._configure_telegram_bot(notify_startup=False)
-            self._configure_miniapp(
-                reset_menu_if_disabled=True,
-                prev_token=prev_tg_token,
-                prev_chat_id=prev_tg_chat,
-                force_restart_tunnel=cf_changed,
-            )
             self._emit("telegram_bot_status", self._tg_bot.get_state(), target="all")
 
-        self._emit("settings_updated", {"settings": snapshot}, target="all")
-        return snapshot
+        latest_snapshot = self.get_settings_snapshot()
+        event_payload: dict[str, Any] = {"settings": latest_snapshot}
+        if autostart_err:
+            event_payload["error"] = autostart_err
+        self._emit("settings_updated", event_payload, target="all")
+        return latest_snapshot
 
     def reset_settings(self, scope: str = "all") -> dict[str, Any]:
         if scope == "appearance":
@@ -702,8 +655,6 @@ class MultiToolAPI:
             return self.get_settings_snapshot()
 
         cur_snap = self.get_settings_snapshot()
-        prev_tg_token = str(cur_snap.get("telegram_bot_token") or "").strip()
-        prev_tg_chat = str(cur_snap.get("telegram_chat_id") or "").strip()
         preserved_blender = str(cur_snap.get("blender_path") or "")
         preserved_blender_custom = bool(cur_snap.get("blender_path_custom", False))
         preserved_tool = cur_snap.get("active_tool", "render")
@@ -712,7 +663,7 @@ class MultiToolAPI:
             fallback_installs = self._render.get_blender_installs(force=False)
 
         with self._state_lock:
-            fresh = dict(DEFAULT_SETTINGS)
+            fresh = copy.deepcopy(DEFAULT_SETTINGS)
             fresh["active_tool"] = preserved_tool
             if preserved_blender and Path(preserved_blender).is_file():
                 fresh["blender_path"] = preserved_blender
@@ -726,11 +677,6 @@ class MultiToolAPI:
         set_autostart(False)
         snapshot = self._apply_hotkeys_from_settings(snapshot, emit_errors=False)
         self._configure_telegram_bot(notify_startup=False)
-        self._configure_miniapp(
-            reset_menu_if_disabled=True,
-            prev_token=prev_tg_token,
-            prev_chat_id=prev_tg_chat,
-        )
         self._emit("telegram_bot_status", self._tg_bot.get_state(), target="all")
         self._emit("settings_updated", {"settings": snapshot}, target="all")
         return snapshot
@@ -867,6 +813,12 @@ class MultiToolAPI:
     def is_upscaler_busy(self) -> bool:
         return self._upscaler.is_busy()
 
+    def schedule_pc_power(self, action: str = "shutdown", delay_sec: int = 60) -> dict[str, Any]:
+        return self._render.schedule_pc_power_action(action, delay_sec)
+
+    def get_power_state(self) -> dict[str, Any]:
+        return self._render.get_power_state()
+
     def schedule_pc_shutdown_action(self, delay_sec: int = 60) -> dict[str, Any]:
         return self._render.schedule_pc_shutdown_action(delay_sec)
 
@@ -974,6 +926,9 @@ class MultiToolAPI:
     def delete_recent_project(self, blend_path: str) -> dict[str, Any]:
         return self._render.delete_recent_project(blend_path)
 
+    def clear_recent_projects(self) -> dict[str, Any]:
+        return self._render.clear_recent_projects()
+
     def apply_base_folder_to_scenes(
         self, blend_path: str, scenes: list[dict[str, Any]]
     ) -> dict[str, Any]:
@@ -1047,20 +1002,21 @@ class MultiToolAPI:
         return {"ok": True, "settings": snapshot}
 
     def telegram_detect_chat_id(self, token: str) -> dict[str, Any]:
-        # Interrupt active polling immediately so Telegram does not return 409 Conflict
-        self._tg_bot.stop()
-        res = detect_telegram_chat_id(token)
-        if res.get("ok") and res.get("chat_id"):
-            self.update_settings(
-                {
-                    "telegram_bot_token": token.strip(),
-                    "telegram_chat_id": res["chat_id"],
-                }
-            )
-        else:
-            self._configure_telegram_bot(notify_startup=False)
-            self._emit("telegram_bot_status", self._tg_bot.get_state(), target="all")
-        return res
+        # Serialize with _configure_telegram_bot so concurrent token-change save does not trigger 409 Conflict
+        with self._tg_config_lock:
+            self._tg_bot.stop()
+            res = detect_telegram_chat_id(token)
+            if res.get("ok") and res.get("chat_id"):
+                self.update_settings(
+                    {
+                        "telegram_bot_token": token.strip(),
+                        "telegram_chat_id": res["chat_id"],
+                    }
+                )
+            else:
+                self._configure_telegram_bot(notify_startup=False)
+                self._emit("telegram_bot_status", self._tg_bot.get_state(), target="all")
+            return res
 
     def telegram_send_test(self, token: str, chat_id: str) -> dict[str, Any]:
         return send_telegram_message(
@@ -1175,6 +1131,9 @@ class MultiToolAPI:
     def delete_history_item(self, item_id: str) -> dict[str, Any]:
         return self._transcriber.delete_history_item(item_id)
 
+    def clear_history(self) -> dict[str, Any]:
+        return self._transcriber.clear_history()
+
     def save_to_default_folder(
         self,
         item_id: str,
@@ -1261,6 +1220,8 @@ class MultiToolAPI:
                     items.append(info)
             if not items:
                 return {"ok": False, "error": "Не удалось открыть выбранные изображения"}
+            if len(items) >= 2:
+                self._stats.record_viewer_image(0, is_ab_pair=True)
             return {"ok": True, "multiple": True, "items": items, "slot": str(slot or "A").upper()}
         res = self._viewer.inspect_image(str(chosen_list[0]))
         if res.get("ok"):
@@ -1569,11 +1530,28 @@ class MultiToolAPI:
         if not clean_paths:
             return {"ok": False, "error": "Нет перетащенных файлов"}
 
+        if any(is_unc_path(p) for p in clean_paths):
+            err = "Сетевые UNC-пути не поддерживаются. Перетащи локальный файл или папку."
+            self._emit("drop_error", {"error": err})
+            return {"ok": False, "error": err}
+
+        def _safe_is_file(p: Path) -> bool:
+            try:
+                return p.is_file()
+            except OSError:
+                return False
+
+        def _safe_is_dir(p: Path) -> bool:
+            try:
+                return p.is_dir()
+            except OSError:
+                return False
+
         active_tool = str(self.get_settings_snapshot().get("active_tool") or "render")
         path_objs = [Path(p) for p in clean_paths]
 
         # 1. .blend always routes to Blender Render Queue
-        blend_file = next((p for p in path_objs if p.is_file() and p.suffix.lower() == ".blend"), None)
+        blend_file = next((p for p in path_objs if _safe_is_file(p) and p.suffix.lower() == ".blend"), None)
         if blend_file is not None:
             res = self.load_blend_project(str(blend_file))
             if res.get("ok"):
@@ -1582,11 +1560,11 @@ class MultiToolAPI:
                 self._emit("drop_error", {"error": res["error"]})
             return res
 
-        dirs = [p for p in path_objs if p.is_dir()]
-        images = [p for p in path_objs if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
-        videos = [p for p in path_objs if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS]
-        audios = [p for p in path_objs if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS]
-        media = [p for p in path_objs if p.is_file() and p.suffix.lower() in MEDIA_EXTENSIONS]
+        dirs = [p for p in path_objs if _safe_is_dir(p)]
+        images = [p for p in path_objs if _safe_is_file(p) and p.suffix.lower() in IMAGE_EXTENSIONS]
+        videos = [p for p in path_objs if _safe_is_file(p) and p.suffix.lower() in VIDEO_EXTENSIONS]
+        audios = [p for p in path_objs if _safe_is_file(p) and p.suffix.lower() in AUDIO_EXTENSIONS]
+        media = [p for p in path_objs if _safe_is_file(p) and p.suffix.lower() in MEDIA_EXTENSIONS]
 
         # 2. Active tab is Converter -> route folders, images, videos, or audio there
         if active_tool == "converter":
@@ -1639,7 +1617,12 @@ class MultiToolAPI:
         # 3.5 Active tab is Upscaler -> route folders or images to Upscaler
         if active_tool == "upscaler":
             up_svc = getattr(self, "_upscaler", None)
-            if up_svc is not None and up_svc.is_busy():
+            is_batch_busy = (
+                up_svc.is_batch_running()
+                if up_svc is not None and hasattr(up_svc, "is_batch_running")
+                else (up_svc.is_busy() if up_svc is not None else False)
+            )
+            if is_batch_busy:
                 err = "Апскейлер сейчас занят. Дождись окончания или отмени текущую задачу."
                 self._emit("drop_error", {"error": err})
                 return {"ok": False, "error": err}
@@ -1669,6 +1652,11 @@ class MultiToolAPI:
 
         if images:
             if len(images) > 2:
+                conv_svc = getattr(self, "_converter", None)
+                if conv_svc is not None and conv_svc.is_busy():
+                    err = "Конвертер сейчас занят. Дождись окончания или отмени текущую задачу."
+                    self._emit("drop_error", {"error": err})
+                    return {"ok": False, "error": err}
                 self._emit("switch_tool", {"tool": "converter"})
                 self._emit(
                     "converter_files_dropped",

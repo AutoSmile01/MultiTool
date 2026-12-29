@@ -55,12 +55,16 @@
     hardware: {},
     renderStatus: {},
     shutdownScheduled: false,
+    powerState: { scheduled: false, kind: "", execute_at: 0, remaining_sec: 0 },
+    powerSelectedAction: "shutdown",
+    powerTickHandle: null,
     tgBotStatus: {},
-    miniappStatus: {},
     viewerServer: {},
     bgModelStatus: {},
     upscalerModels: {},
     activeTool: "render",
+    defaultTabOrder: [],
+    tabMeta: new Map(), // toolId -> { id, label, baseTitle, iconHtml }
     loadedFonts: new Map(), // id -> FontFace
     lastThemeId: "",
     lastThemeCss: "",
@@ -69,8 +73,13 @@
     initialized: false,
     initializing: false,
     settingsEventsBound: false,
+    tabOrderDragging: false,
+    powerApplying: false,
+    tgDetectClickPending: false,
     resetConfirmPending: false,
     resetConfirmTimer: null,
+    statsResetConfirmPending: false,
+    statsResetConfirmTimer: null,
   };
 
   const modules = {};
@@ -116,6 +125,35 @@
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
   }
 
+  function formatDurationHuman(sec) {
+    const total = Math.max(0, Math.round(Number(sec) || 0));
+    if (total === 0) return "0 сек";
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h} ч ${String(m).padStart(2, "0")} мин`;
+    if (m > 0) return `${m} мин ${String(s).padStart(2, "0")} сек`;
+    return `${s} сек`;
+  }
+
+  function formatBytesHuman(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b === 0) return "0 Б";
+    const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+    let val = b;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx += 1;
+    }
+    return `${idx === 0 ? Math.round(val) : val.toFixed(val >= 100 ? 0 : 1)} ${units[idx]}`;
+  }
+
+  function formatNumberSpaced(n) {
+    const num = Math.max(0, Math.round(Number(n) || 0));
+    return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  }
+
   function countWords(text) {
     const trimmed = (text || "").trim();
     if (!trimmed) return 0;
@@ -133,18 +171,741 @@
   }
 
   async function patchSettings(patch) {
-    state.settings = await window.pywebview.api.update_settings(patch);
-    applyAppearance();
-    if (isSettingsWindow) {
-      syncDependentSettingStates();
+    try {
+      const updated = await window.pywebview.api.update_settings(patch);
+      if (updated && typeof updated === "object") {
+        state.settings = updated;
+      }
+      applyAppearance();
+      if (isSettingsWindow) {
+        syncDependentSettingStates();
+      }
+      return state.settings;
+    } catch (err) {
+      console.error("patchSettings failed:", err);
+      showToast(`Не удалось сохранить настройки: ${err?.message || err}`, "error");
+      return state.settings;
     }
-    return state.settings;
   }
 
   // ------------------------------------------------------------------
-  // Tool Switcher Tabs
+  // Tool Switcher Tabs & User-Customizable Tab Order
   // ------------------------------------------------------------------
   const VALID_TOOLS = ["render", "transcriber", "viewer", "converter", "upscaler"];
+
+  function collectTabMetadataFromDOM() {
+    if (state.defaultTabOrder.length) return;
+    const tabs = Array.from(document.querySelectorAll("#workspace-tabs .tool-tab[data-tool]"));
+    for (const btn of tabs) {
+      const id = btn.dataset.tool;
+      if (!id || state.tabMeta.has(id)) continue;
+      const label = btn.querySelector(".tool-tab-label")?.textContent?.trim() || id;
+      const rawTitle = btn.getAttribute("title") || label;
+      const baseTitle = rawTitle.replace(/\s*\(Ctrl\+\d+\)\s*$/i, "").trim() || label;
+      const iconSvg = btn.querySelector(".tool-tab-icon");
+      state.defaultTabOrder.push(id);
+      state.tabMeta.set(id, {
+        id,
+        label,
+        baseTitle,
+        iconHtml: iconSvg ? iconSvg.outerHTML : "",
+      });
+    }
+  }
+
+  function resolveTabOrder(rawOrder) {
+    collectTabMetadataFromDOM();
+    const available = state.defaultTabOrder.length ? state.defaultTabOrder : VALID_TOOLS;
+    const availSet = new Set(available);
+    const ordered = [];
+    const seen = new Set();
+    if (Array.isArray(rawOrder)) {
+      for (const item of rawOrder) {
+        const id = String(item || "").trim();
+        if (id && availSet.has(id) && !seen.has(id)) {
+          seen.add(id);
+          ordered.push(id);
+        }
+      }
+    }
+    for (const id of available) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+    return ordered;
+  }
+
+  function applyTabOrder(rawOrder) {
+    const order = resolveTabOrder(rawOrder ?? state.settings.tab_order);
+    const bar = $("workspace-tabs");
+    if (!bar) return order;
+    const currentBtns = Array.from(bar.querySelectorAll(".tool-tab[data-tool]"));
+    const byId = new Map();
+    currentBtns.forEach((btn) => byId.set(btn.dataset.tool, btn));
+    const alreadyOrdered =
+      currentBtns.length === order.length &&
+      order.every((toolId, idx) => currentBtns[idx]?.dataset.tool === toolId);
+    order.forEach((toolId, idx) => {
+      const btn = byId.get(toolId);
+      if (!btn) return;
+      if (!alreadyOrdered) {
+        bar.appendChild(btn);
+      }
+      const meta = state.tabMeta.get(toolId);
+      if (meta) {
+        const nextTitle = `${meta.baseTitle} (Ctrl+${idx + 1})`;
+        if (btn.title !== nextTitle) btn.title = nextTitle;
+      }
+    });
+    return order;
+  }
+
+  function bindTabDragReorder() {
+    const bar = $("workspace-tabs");
+    if (!bar || bar.dataset.reorderBound === "1") return;
+    bar.dataset.reorderBound = "1";
+
+    // Block native HTML5 drag inside WebView2 (prevents OLE DoDragDrop freeze)
+    bar.addEventListener("dragstart", (e) => e.preventDefault());
+
+    let activeTab = null;
+    let pointerId = null;
+    let startClientX = 0;
+    let anchorClientX = 0;
+    let sliding = false;
+    let initialOrder = [];
+    let suppressClickUntil = 0;
+
+    bar.addEventListener("click", (e) => {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    const animateNeighborFlip = (neighbor, shiftCss) => {
+      if (Math.abs(shiftCss) < 0.5) return;
+      neighbor.style.transition = "none";
+      neighbor.style.transform = `translateX(${shiftCss.toFixed(2)}px)`;
+      void neighbor.offsetWidth;
+      neighbor.style.transition = "transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1)";
+      neighbor.style.transform = "translateX(0)";
+      clearTimeout(neighbor._flipTimer);
+      neighbor._flipTimer = setTimeout(() => {
+        neighbor.style.transition = "";
+        neighbor.style.transform = "";
+      }, 190);
+    };
+
+    const getRailBoundsCss = (tab) => {
+      const tabs = Array.from(bar.querySelectorAll(".tool-tab[data-tool]"));
+      const first = tabs[0] || tab;
+      const last = tabs[tabs.length - 1] || tab;
+      return {
+        minDx: Math.min(0, first.offsetLeft - tab.offsetLeft),
+        maxDx: Math.max(0, (last.offsetLeft + last.offsetWidth) - (tab.offsetLeft + tab.offsetWidth)),
+      };
+    };
+
+    const finishSlide = (commit) => {
+      if (!activeTab) return;
+      const tab = activeTab;
+      const wasSliding = sliding;
+      const pid = pointerId;
+      const prevOrder = initialOrder;
+      activeTab = null;
+      pointerId = null;
+      sliding = false;
+      initialOrder = [];
+
+      if (pid != null) {
+        try {
+          if (tab.hasPointerCapture?.(pid)) tab.releasePointerCapture(pid);
+        } catch (_) {}
+      }
+      bar.classList.remove("tabs-reordering");
+
+      if (!wasSliding) return;
+      suppressClickUntil = Date.now() + 260;
+
+      // Smoothly spring dragged tab into its settled slot
+      tab.style.transition = "transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1)";
+      tab.style.transform = "translateX(0)";
+      clearTimeout(tab._settleTimer);
+      tab._settleTimer = setTimeout(() => {
+        tab.classList.remove("tab-sliding");
+        tab.style.transition = "";
+        tab.style.transform = "";
+      }, 155);
+
+      if (!commit) {
+        applyTabOrder(prevOrder);
+        return;
+      }
+
+      const nextOrder = Array.from(bar.querySelectorAll(".tool-tab[data-tool]")).map((el) => el.dataset.tool);
+      const changed = nextOrder.length === prevOrder.length && nextOrder.some((id, idx) => id !== prevOrder[idx]);
+      if (changed) {
+        state.settings.tab_order = nextOrder;
+        applyTabOrder(nextOrder);
+        patchSettings({ tab_order: nextOrder });
+      }
+    };
+
+    bar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const tab = e.target.closest?.(".tool-tab[data-tool]");
+      if (!tab) return;
+      clearTimeout(tab._settleTimer);
+      tab.classList.remove("tab-sliding");
+      tab.style.transition = "";
+      tab.style.transform = "";
+      activeTab = tab;
+      pointerId = e.pointerId;
+      startClientX = e.clientX;
+      anchorClientX = e.clientX;
+      sliding = false;
+      initialOrder = Array.from(bar.querySelectorAll(".tool-tab[data-tool]")).map((el) => el.dataset.tool);
+    });
+
+    bar.addEventListener("pointermove", (e) => {
+      if (!activeTab || e.pointerId !== pointerId) return;
+      if (!sliding) {
+        if (Math.abs(e.clientX - startClientX) < 6) return;
+        sliding = true;
+        anchorClientX = e.clientX;
+        activeTab.classList.add("tab-sliding");
+        bar.classList.add("tabs-reordering");
+        try {
+          activeTab.setPointerCapture(pointerId);
+        } catch (_) {}
+      }
+
+      const zoom = getUiZoom();
+      let { minDx, maxDx } = getRailBoundsCss(activeTab);
+      let dxCss = Math.min(maxDx, Math.max(minDx, (e.clientX - anchorClientX) / zoom));
+
+      // Slide past adjacent siblings along the horizontal rail (browser tab style)
+      for (let guard = 0; guard < 12; guard++) {
+        const curCenter = activeTab.offsetLeft + dxCss + activeTab.offsetWidth / 2;
+        const prev = activeTab.previousElementSibling;
+        const next = activeTab.nextElementSibling;
+        let swapped = false;
+
+        if (prev && prev.classList.contains("tool-tab")) {
+          if (curCenter < prev.offsetLeft + prev.offsetWidth / 2) {
+            const oldTabLeft = activeTab.offsetLeft;
+            const oldPrevLeft = prev.offsetLeft;
+            bar.insertBefore(activeTab, prev);
+            const deltaTab = activeTab.offsetLeft - oldTabLeft;
+            anchorClientX += deltaTab * zoom;
+            animateNeighborFlip(prev, oldPrevLeft - prev.offsetLeft);
+            ({ minDx, maxDx } = getRailBoundsCss(activeTab));
+            dxCss = Math.min(maxDx, Math.max(minDx, (e.clientX - anchorClientX) / zoom));
+            swapped = true;
+          }
+        }
+        if (!swapped && next && next.classList.contains("tool-tab")) {
+          if (curCenter > next.offsetLeft + next.offsetWidth / 2) {
+            const oldTabLeft = activeTab.offsetLeft;
+            const oldNextLeft = next.offsetLeft;
+            bar.insertBefore(activeTab, next.nextSibling);
+            const deltaTab = activeTab.offsetLeft - oldTabLeft;
+            anchorClientX += deltaTab * zoom;
+            animateNeighborFlip(next, oldNextLeft - next.offsetLeft);
+            ({ minDx, maxDx } = getRailBoundsCss(activeTab));
+            dxCss = Math.min(maxDx, Math.max(minDx, (e.clientX - anchorClientX) / zoom));
+            swapped = true;
+          }
+        }
+        if (!swapped) break;
+      }
+
+      activeTab.style.transform = `translateX(${dxCss.toFixed(2)}px)`;
+    });
+
+    bar.addEventListener("pointerup", (e) => {
+      if (activeTab && e.pointerId === pointerId) finishSlide(true);
+    });
+    bar.addEventListener("pointercancel", (e) => {
+      if (activeTab && e.pointerId === pointerId) finishSlide(false);
+    });
+    bar.addEventListener("lostpointercapture", () => {
+      if (activeTab && sliding) finishSlide(false);
+    });
+    window.addEventListener("blur", () => {
+      if (activeTab) finishSlide(false);
+    });
+  }
+
+  function renderTabOrderSettings() {
+    const list = $("tab-order-list");
+    if (!list) return;
+    const order = resolveTabOrder(state.settings.tab_order);
+    list.innerHTML = "";
+
+    const commitOrder = async (nextOrder) => {
+      state.settings.tab_order = nextOrder;
+      renderTabOrderSettings();
+      await patchSettings({ tab_order: nextOrder });
+    };
+
+    order.forEach((toolId, idx) => {
+      const meta = state.tabMeta.get(toolId) || { id: toolId, label: toolId, iconHtml: "" };
+      const row = document.createElement("div");
+      row.className = "tab-order-item";
+      row.dataset.tool = toolId;
+      row.innerHTML = `
+        <span class="tab-order-grip" aria-hidden="true">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="9" cy="6" r="1" /><circle cx="15" cy="6" r="1" />
+            <circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" />
+            <circle cx="9" cy="18" r="1" /><circle cx="15" cy="18" r="1" />
+          </svg>
+        </span>
+        <span class="tab-order-pos">${idx + 1}</span>
+        <span class="tab-order-icon">${meta.iconHtml}</span>
+        <span class="tab-order-name"></span>
+        <span class="tab-order-shortcut">Ctrl+${idx + 1}</span>
+        <div class="tab-order-btns">
+          <button type="button" class="btn-icon btn-icon-xs" data-move="up" title="Выше (левее)" aria-label="Переместить выше" ${idx === 0 ? "disabled" : ""}>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15" /></svg>
+          </button>
+          <button type="button" class="btn-icon btn-icon-xs" data-move="down" title="Ниже (правее)" aria-label="Переместить ниже" ${idx === order.length - 1 ? "disabled" : ""}>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+          </button>
+        </div>
+      `;
+      row.querySelector(".tab-order-name").textContent = meta.label;
+
+      row.querySelector('[data-move="up"]')?.addEventListener("click", () => {
+        if (idx <= 0) return;
+        const next = [...order];
+        [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+        commitOrder(next);
+      });
+      row.querySelector('[data-move="down"]')?.addEventListener("click", () => {
+        if (idx >= order.length - 1) return;
+        const next = [...order];
+        [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+        commitOrder(next);
+      });
+
+      list.appendChild(row);
+    });
+
+    // Pointer-based vertical sliding inside Settings list (safe in WebView2, no HTML5 DnD)
+    if (list.dataset.slideBound === "1") return;
+    list.dataset.slideBound = "1";
+    list.addEventListener("dragstart", (e) => e.preventDefault());
+
+    let dragRow = null;
+    let pid = null;
+    let startY = 0;
+    let anchorY = 0;
+    let sliding = false;
+    let startOrder = [];
+
+    const finishRowSlide = (commit) => {
+      if (!dragRow) return;
+      const row = dragRow;
+      const wasSliding = sliding;
+      const curPid = pid;
+      const prevOrder = startOrder;
+      dragRow = null;
+      pid = null;
+      sliding = false;
+      startOrder = [];
+      state.tabOrderDragging = false;
+
+      if (curPid != null) {
+        try {
+          if (row.hasPointerCapture?.(curPid)) row.releasePointerCapture(curPid);
+        } catch (_) {}
+      }
+      row.classList.remove("dragging");
+      row.style.transition = "";
+      row.style.transform = "";
+      if (!wasSliding) return;
+
+      const nextOrder = Array.from(list.querySelectorAll(".tab-order-item[data-tool]")).map((el) => el.dataset.tool);
+      const changed = commit && nextOrder.some((id, i) => id !== prevOrder[i]);
+      if (changed) {
+        commitOrder(nextOrder);
+      } else {
+        renderTabOrderSettings();
+      }
+    };
+
+    list.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest?.("button")) return;
+      const row = e.target.closest?.(".tab-order-item[data-tool]");
+      if (!row) return;
+      dragRow = row;
+      pid = e.pointerId;
+      startY = e.clientY;
+      anchorY = e.clientY;
+      sliding = false;
+      startOrder = Array.from(list.querySelectorAll(".tab-order-item[data-tool]")).map((el) => el.dataset.tool);
+    });
+
+    const getRowBoundsCss = (row) => {
+      const rows = Array.from(list.querySelectorAll(".tab-order-item[data-tool]"));
+      const first = rows[0] || row;
+      const last = rows[rows.length - 1] || row;
+      return {
+        minDy: Math.min(0, first.offsetTop - row.offsetTop),
+        maxDy: Math.max(0, (last.offsetTop + last.offsetHeight) - (row.offsetTop + row.offsetHeight)),
+      };
+    };
+
+    const animateRowFlip = (neighbor, shiftCss) => {
+      if (Math.abs(shiftCss) < 0.5) return;
+      neighbor.style.transition = "none";
+      neighbor.style.transform = `translateY(${shiftCss.toFixed(2)}px)`;
+      void neighbor.offsetHeight;
+      neighbor.style.transition = "transform 0.15s cubic-bezier(0.2, 0.8, 0.2, 1)";
+      neighbor.style.transform = "translateY(0)";
+      clearTimeout(neighbor._flipTimer);
+      neighbor._flipTimer = setTimeout(() => {
+        neighbor.style.transition = "";
+        neighbor.style.transform = "";
+      }, 180);
+    };
+
+    list.addEventListener("pointermove", (e) => {
+      if (!dragRow || e.pointerId !== pid) return;
+      if (!sliding) {
+        if (Math.abs(e.clientY - startY) < 5) return;
+        sliding = true;
+        state.tabOrderDragging = true;
+        anchorY = e.clientY;
+        dragRow.classList.add("dragging");
+        try {
+          dragRow.setPointerCapture(pid);
+        } catch (_) {}
+      }
+      const zoom = getUiZoom();
+      let { minDy, maxDy } = getRowBoundsCss(dragRow);
+      let dyCss = Math.min(maxDy, Math.max(minDy, (e.clientY - anchorY) / zoom));
+
+      for (let guard = 0; guard < 12; guard++) {
+        const centerY = dragRow.offsetTop + dyCss + dragRow.offsetHeight / 2;
+        const prev = dragRow.previousElementSibling;
+        const next = dragRow.nextElementSibling;
+        let swapped = false;
+        if (prev && prev.classList.contains("tab-order-item")) {
+          if (centerY < prev.offsetTop + prev.offsetHeight / 2) {
+            const oldRowTop = dragRow.offsetTop;
+            const oldPrevTop = prev.offsetTop;
+            list.insertBefore(dragRow, prev);
+            anchorY += (dragRow.offsetTop - oldRowTop) * zoom;
+            animateRowFlip(prev, oldPrevTop - prev.offsetTop);
+            ({ minDy, maxDy } = getRowBoundsCss(dragRow));
+            dyCss = Math.min(maxDy, Math.max(minDy, (e.clientY - anchorY) / zoom));
+            swapped = true;
+          }
+        }
+        if (!swapped && next && next.classList.contains("tab-order-item")) {
+          if (centerY > next.offsetTop + next.offsetHeight / 2) {
+            const oldRowTop = dragRow.offsetTop;
+            const oldNextTop = next.offsetTop;
+            list.insertBefore(dragRow, next.nextSibling);
+            anchorY += (dragRow.offsetTop - oldRowTop) * zoom;
+            animateRowFlip(next, oldNextTop - next.offsetTop);
+            ({ minDy, maxDy } = getRowBoundsCss(dragRow));
+            dyCss = Math.min(maxDy, Math.max(minDy, (e.clientY - anchorY) / zoom));
+            swapped = true;
+          }
+        }
+        if (!swapped) break;
+      }
+      dragRow.style.transform = `translateY(${dyCss.toFixed(2)}px)`;
+    });
+
+    list.addEventListener("pointerup", (e) => {
+      if (dragRow && e.pointerId === pid) finishRowSlide(true);
+    });
+    list.addEventListener("pointercancel", (e) => {
+      if (dragRow && e.pointerId === pid) finishRowSlide(false);
+    });
+    list.addEventListener("lostpointercapture", () => {
+      if (dragRow && sliding) finishRowSlide(false);
+    });
+    window.addEventListener("blur", () => {
+      if (dragRow) finishRowSlide(false);
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Global PC Power Timer Popover (accessible from any tool)
+  // ------------------------------------------------------------------
+  const POWER_ACTION_META = {
+    shutdown: {
+      title: "Выключение ПК",
+      short: "Выкл",
+      cta: "Выключить",
+      nowLabel: "Выключить сейчас (5 сек)",
+      scheduledMsg: "Выключение ПК запланировано",
+    },
+    restart: {
+      title: "Перезагрузка ПК",
+      short: "Перезагр.",
+      cta: "Перезагрузить",
+      nowLabel: "Перезагрузить сейчас (5 сек)",
+      scheduledMsg: "Перезагрузка ПК запланирована",
+    },
+    sleep: {
+      title: "Сон ПК",
+      short: "Сон",
+      cta: "Перевести в сон",
+      nowLabel: "В сон сейчас (2 сек)",
+      scheduledMsg: "Переход ПК в сон запланирован",
+    },
+  };
+
+  function getPowerCustomDelaySec() {
+    const hRaw = Number.parseInt($("input-power-hours")?.value || "0", 10);
+    const mRaw = Number.parseInt($("input-power-minutes")?.value || "0", 10);
+    const h = Number.isFinite(hRaw) ? Math.max(0, Math.min(24, hRaw)) : 0;
+    const m = h >= 24 ? 0 : (Number.isFinite(mRaw) ? Math.max(0, Math.min(59, mRaw)) : 0);
+    return Math.min(86400, h * 3600 + m * 60);
+  }
+
+  function syncPowerFormUI() {
+    const act = POWER_ACTION_META[state.powerSelectedAction] ? state.powerSelectedAction : "shutdown";
+    const meta = POWER_ACTION_META[act];
+    document.querySelectorAll("#power-action-group .power-action-btn").forEach((btn) => {
+      const isAct = btn.dataset.powerAction === act;
+      btn.classList.toggle("active", isAct);
+      btn.setAttribute("aria-checked", String(isAct));
+    });
+
+    const totalSec = getPowerCustomDelaySec();
+    const totalMin = Math.round(totalSec / 60);
+    document.querySelectorAll("#power-presets .power-preset-chip").forEach((chip) => {
+      chip.classList.toggle("active", Number(chip.dataset.minutes) === totalMin && totalSec % 60 === 0);
+    });
+
+    const etaEl = $("power-eta-hint");
+    const applyBtn = $("btn-power-apply");
+    if (totalSec <= 0) {
+      const grace = act === "sleep" ? 2 : 5;
+      if (etaEl) etaEl.textContent = `Сработает через ${grace} сек (можно успеть отменить)`;
+      if (applyBtn) applyBtn.textContent = meta.nowLabel;
+    } else {
+      const targetDate = new Date(Date.now() + totalSec * 1000);
+      const hh = String(targetDate.getHours()).padStart(2, "0");
+      const mm = String(targetDate.getMinutes()).padStart(2, "0");
+      if (etaEl) etaEl.textContent = `${meta.title} через ${formatDurationHuman(totalSec)} (в ${hh}:${mm})`;
+      if (applyBtn) applyBtn.textContent = `${meta.cta} через ${formatDurationHuman(totalSec)}`;
+    }
+  }
+
+  function getPowerRemainingSec() {
+    const ps = state.powerState || {};
+    if (!ps.scheduled) return 0;
+    if (ps.execute_at && ps.execute_at > 0) {
+      return Math.max(0, Math.ceil(ps.execute_at - Date.now() / 1000));
+    }
+    return Math.max(0, Number(ps.remaining_sec || 0));
+  }
+
+  function renderPowerStateUI() {
+    const ps = state.powerState || {};
+    const scheduled = Boolean(ps.scheduled);
+    const kind = POWER_ACTION_META[ps.kind] ? ps.kind : "shutdown";
+    const meta = POWER_ACTION_META[kind];
+    const rem = getPowerRemainingSec();
+
+    const barBtn = $("btn-power-menu");
+    const barCountdown = $("power-bar-countdown");
+    if (barBtn && barCountdown) {
+      barBtn.classList.toggle("power-active", scheduled);
+      barBtn.classList.toggle("power-kind-sleep", scheduled && kind === "sleep");
+      barBtn.classList.toggle("power-kind-restart", scheduled && kind === "restart");
+      barCountdown.classList.toggle("hidden", !scheduled);
+      if (scheduled) {
+        barCountdown.textContent = `${meta.short} ${formatDuration(rem)}`;
+        barBtn.title = `${meta.title} через ${formatDuration(rem)} (нажми для управления)`;
+      } else {
+        barCountdown.textContent = "";
+        barBtn.title = "Питание ПК: выключение, перезагрузка, сон по таймеру";
+      }
+    }
+
+    const activeBox = $("power-active-box");
+    if (activeBox) {
+      activeBox.classList.toggle("hidden", !scheduled);
+      activeBox.classList.toggle("power-kind-sleep", scheduled && kind === "sleep");
+      activeBox.classList.toggle("power-kind-restart", scheduled && kind === "restart");
+      if (scheduled) {
+        if ($("power-active-kind")) $("power-active-kind").textContent = meta.title;
+        if ($("power-active-countdown")) $("power-active-countdown").textContent = formatDuration(rem);
+      }
+    }
+  }
+
+  function updatePowerTicker() {
+    if (state.powerTickHandle) {
+      clearInterval(state.powerTickHandle);
+      state.powerTickHandle = null;
+    }
+    if (isSettingsWindow) return;
+    renderPowerStateUI();
+    if (!state.powerState?.scheduled) return;
+    state.powerTickHandle = setInterval(() => {
+      if (!state.powerState?.scheduled) {
+        clearInterval(state.powerTickHandle);
+        state.powerTickHandle = null;
+        return;
+      }
+      renderPowerStateUI();
+      if (state.powerState.execute_at > 0 && Date.now() / 1000 > state.powerState.execute_at + 2) {
+        state.powerState = { scheduled: false, kind: "", execute_at: 0, remaining_sec: 0 };
+        state.shutdownScheduled = false;
+        renderPowerStateUI();
+        modules.render?.onBackendEvent?.("shutdown_state_changed", { scheduled: false, kind: "" });
+        clearInterval(state.powerTickHandle);
+        state.powerTickHandle = null;
+      }
+    }, 1000);
+  }
+
+  function applyPowerState(payload) {
+    const scheduled = Boolean(payload?.scheduled);
+    const kind = scheduled ? String(payload?.kind || "shutdown") : "";
+    const delaySec = Math.max(0, Number(payload?.delay_sec ?? payload?.remaining_sec ?? 0));
+    let executeAt = Number(payload?.execute_at || 0);
+    if (scheduled && executeAt <= 0 && delaySec > 0) {
+      executeAt = Date.now() / 1000 + delaySec;
+    }
+    state.shutdownScheduled = scheduled;
+    state.powerState = {
+      scheduled,
+      kind,
+      execute_at: scheduled ? executeAt : 0,
+      remaining_sec: scheduled ? delaySec : 0,
+    };
+    updatePowerTicker();
+  }
+
+  function togglePowerPopover(forceState) {
+    const pop = $("power-popover");
+    const btn = $("btn-power-menu");
+    if (!pop || !btn) return;
+    const willOpen = typeof forceState === "boolean" ? forceState : pop.classList.contains("hidden");
+    pop.classList.toggle("hidden", !willOpen);
+    btn.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) {
+      syncPowerFormUI();
+      renderPowerStateUI();
+    }
+  }
+
+  function bindPowerPopoverEvents() {
+    const btn = $("btn-power-menu");
+    const pop = $("power-popover");
+    if (!btn || !pop || btn.dataset.powerBound === "1") return;
+    btn.dataset.powerBound = "1";
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePowerPopover();
+    });
+
+    $("btn-close-power-popover")?.addEventListener("click", () => togglePowerPopover(false));
+
+    document.addEventListener("click", (e) => {
+      if (pop.classList.contains("hidden")) return;
+      if (!pop.contains(e.target) && !btn.contains(e.target)) {
+        togglePowerPopover(false);
+      }
+    });
+
+    document.querySelectorAll("#power-action-group .power-action-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.powerSelectedAction = b.dataset.powerAction || "shutdown";
+        syncPowerFormUI();
+      });
+    });
+
+    document.querySelectorAll("#power-presets .power-preset-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const mins = Math.max(0, Number(chip.dataset.minutes) || 0);
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        if ($("input-power-hours")) $("input-power-hours").value = String(h);
+        if ($("input-power-minutes")) $("input-power-minutes").value = String(m);
+        syncPowerFormUI();
+      });
+    });
+
+    const onCustomInput = () => {
+      const hInput = $("input-power-hours");
+      const mInput = $("input-power-minutes");
+      let hv = 0;
+      if (hInput) {
+        hv = Number.parseInt(hInput.value || "0", 10);
+        if (!Number.isFinite(hv) || hv < 0) hv = 0;
+        if (hv > 24) {
+          hv = 24;
+          hInput.value = "24";
+        }
+      }
+      if (mInput) {
+        let mv = Number.parseInt(mInput.value || "0", 10);
+        if (hv >= 24 && mv > 0) {
+          mInput.value = "0";
+        } else {
+          if (Number.isFinite(mv) && mv > 59) mInput.value = "59";
+          if (Number.isFinite(mv) && mv < 0) mInput.value = "0";
+        }
+      }
+      syncPowerFormUI();
+    };
+    $("input-power-hours")?.addEventListener("input", onCustomInput);
+    $("input-power-minutes")?.addEventListener("input", onCustomInput);
+
+    $("btn-power-apply")?.addEventListener("click", async () => {
+      if (state.powerApplying) return;
+      state.powerApplying = true;
+      const applyBtn = $("btn-power-apply");
+      if (applyBtn) applyBtn.disabled = true;
+      try {
+        const act = state.powerSelectedAction || "shutdown";
+        const customSec = getPowerCustomDelaySec();
+        const delaySec = customSec > 0 ? customSec : (act === "sleep" ? 2 : 5);
+        const res = await window.pywebview.api.schedule_pc_power(act, delaySec);
+        if (res?.ok) {
+          applyPowerState(res);
+          const meta = POWER_ACTION_META[act] || POWER_ACTION_META.shutdown;
+          showToast(`${meta.scheduledMsg} (${formatDurationHuman(res.delay_sec || delaySec)})`, "success");
+        } else {
+          showToast(res?.error || "Не удалось запланировать действие питания", "error");
+        }
+      } catch (err) {
+        showToast(`Ошибка планирования питания: ${err?.message || err}`, "error");
+      } finally {
+        state.powerApplying = false;
+        if (applyBtn) applyBtn.disabled = false;
+      }
+    });
+
+    $("btn-power-cancel")?.addEventListener("click", async () => {
+      const res = await window.pywebview.api.cancel_pc_shutdown();
+      if (res?.ok) {
+        applyPowerState({ scheduled: false, kind: "", execute_at: 0, remaining_sec: 0 });
+        showToast("Таймер питания ПК отменён", "success");
+      } else {
+        showToast(res?.error || "Нет активного таймера", "error");
+      }
+    });
+
+    syncPowerFormUI();
+  }
 
   function updateDragOverlayCopy(tool) {
     const titleEl = $("drag-overlay-title");
@@ -154,10 +915,10 @@
       titleEl.textContent = "Отпусти 1-2 изображения (A/B) или папку секвенции (Flipbook)";
       hintEl.textContent = "PNG, JPG, WebP, BMP, TIFF, EXR. Нажми Esc для отмены.";
     } else if (tool === "converter") {
-      titleEl.textContent = "Отпусти изображения для пакета, видеофайл или папку секвенции";
-      hintEl.textContent = "Пакетная конвертация, удаление фона и сборка видео. Нажми Esc для отмены.";
+      titleEl.textContent = "Отпусти изображения, видео, аудио или папку секвенции";
+      hintEl.textContent = "Пакетная конвертация фото/аудио, удаление фона и сборка видео. Нажми Esc для отмены.";
     } else if (tool === "upscaler") {
-      titleEl.textContent = "Отпусти изображения или папку для AI-апскейла (2x / 4x)";
+      titleEl.textContent = "Отпусти изображения или папку для AI-апскейла / ИИ-фильтра";
       hintEl.textContent = "PNG, JPG, WebP, TIFF, EXR/HDR. Нажми Esc для отмены.";
     } else {
       titleEl.textContent = "Отпусти .blend, изображения, папку с секвенцией или аудио/видео";
@@ -351,54 +1112,82 @@
     return Math.max(150, Math.min(320, Math.floor(avail * 0.42), avail - 280));
   }
 
+  const _appliedLayout = {};
+
+  function setRootVarIfChanged(key, cssProp, cssVal) {
+    if (_appliedLayout[key] === cssVal) return false;
+    _appliedLayout[key] = cssVal;
+    document.documentElement.style.setProperty(cssProp, cssVal);
+    return true;
+  }
+
   function applyLayoutFromSettings(src) {
     const data = src || state.settings || {};
-    const root = document.documentElement;
+
+    if (isSettingsWindow) {
+      // Batch DOM read before any style/attribute writes
+      const maxNav = getMaxSettingsNavWidth();
+      const prefNav = Math.min(320, Math.max(150, Number(data.settings_nav_width) || LAYOUT_DEFAULTS.settings_nav_width));
+      const liveNav = Math.round(Math.min(prefNav, maxNav));
+      setRootVarIfChanged("settings_nav_width", "--settings-nav-width", `${liveNav}px`);
+      const navResizer = $("settings-nav-resizer");
+      if (navResizer) {
+        const nowStr = String(liveNav);
+        const maxStr = String(maxNav);
+        if (navResizer.getAttribute("aria-valuenow") !== nowStr) navResizer.setAttribute("aria-valuenow", nowStr);
+        if (navResizer.getAttribute("aria-valuemax") !== maxStr) navResizer.setAttribute("aria-valuemax", maxStr);
+      }
+      return;
+    }
+
+    // Batch DOM read once before any style/attribute writes to avoid forced synchronous reflows
+    const maxSidebar = getMaxSidebarWidth();
 
     const prefSidebar = Math.min(560, Math.max(190, Number(data.sidebar_width) || LAYOUT_DEFAULTS.sidebar_width));
-    const liveSidebar = Math.min(prefSidebar, getMaxSidebarWidth());
-    root.style.setProperty("--sidebar-width", `${Math.round(liveSidebar)}px`);
+    const liveSidebar = Math.round(Math.min(prefSidebar, maxSidebar));
+    setRootVarIfChanged("sidebar_width", "--sidebar-width", `${liveSidebar}px`);
     const sbResizer = $("sidebar-resizer");
     if (sbResizer) {
-      sbResizer.setAttribute("aria-valuenow", String(Math.round(liveSidebar)));
-      sbResizer.setAttribute("aria-valuemax", String(getMaxSidebarWidth()));
+      const nowStr = String(liveSidebar);
+      const maxStr = String(maxSidebar);
+      if (sbResizer.getAttribute("aria-valuenow") !== nowStr) sbResizer.setAttribute("aria-valuenow", nowStr);
+      if (sbResizer.getAttribute("aria-valuemax") !== maxStr) sbResizer.setAttribute("aria-valuemax", maxStr);
     }
 
     const collapsed = Boolean(data.sidebar_collapsed);
-    $("app-body")?.classList.toggle("sidebar-collapsed", collapsed);
-    const toggleBtn = $("btn-toggle-sidebar");
-    if (toggleBtn) {
-      toggleBtn.classList.toggle("collapsed", collapsed);
-      toggleBtn.setAttribute("aria-expanded", String(!collapsed));
-    }
-
-    const prefNav = Math.min(320, Math.max(150, Number(data.settings_nav_width) || LAYOUT_DEFAULTS.settings_nav_width));
-    const liveNav = Math.min(prefNav, getMaxSettingsNavWidth());
-    root.style.setProperty("--settings-nav-width", `${Math.round(liveNav)}px`);
-    const navResizer = $("settings-nav-resizer");
-    if (navResizer) {
-      navResizer.setAttribute("aria-valuenow", String(Math.round(liveNav)));
-      navResizer.setAttribute("aria-valuemax", String(getMaxSettingsNavWidth()));
+    if (_appliedLayout.sidebar_collapsed !== collapsed) {
+      _appliedLayout.sidebar_collapsed = collapsed;
+      $("app-body")?.classList.toggle("sidebar-collapsed", collapsed);
+      const toggleBtn = $("btn-toggle-sidebar");
+      if (toggleBtn) {
+        toggleBtn.classList.toggle("collapsed", collapsed);
+        toggleBtn.setAttribute("aria-expanded", String(!collapsed));
+      }
     }
 
     const convRatio = Math.min(0.72, Math.max(0.30, Number(data.conv_split_ratio) || LAYOUT_DEFAULTS.conv_split_ratio));
     const convPct = +(convRatio * 100).toFixed(2);
-    root.style.setProperty("--conv-split-left", `${convPct}%`);
-    document.querySelectorAll(".conv-split-resizer").forEach((el) => {
-      el.setAttribute("aria-valuenow", String(Math.round(convPct)));
-    });
+    if (setRootVarIfChanged("conv_split_ratio", "--conv-split-left", `${convPct}%`)) {
+      const pctStr = String(Math.round(convPct));
+      document.querySelectorAll(".conv-split-resizer").forEach((el) => {
+        el.setAttribute("aria-valuenow", pctStr);
+      });
+    }
 
-    const logH = Math.min(560, Math.max(110, Number(data.render_log_height) || LAYOUT_DEFAULTS.render_log_height));
-    root.style.setProperty("--render-log-height", `${Math.round(logH)}px`);
-    $("render-log-resizer")?.setAttribute("aria-valuenow", String(Math.round(logH)));
+    const logH = Math.round(Math.min(560, Math.max(110, Number(data.render_log_height) || LAYOUT_DEFAULTS.render_log_height)));
+    if (setRootVarIfChanged("render_log_height", "--render-log-height", `${logH}px`)) {
+      $("render-log-resizer")?.setAttribute("aria-valuenow", String(logH));
+    }
 
-    const upPrevH = Math.min(680, Math.max(200, Number(data.up_preview_height) || LAYOUT_DEFAULTS.up_preview_height));
-    root.style.setProperty("--up-preview-height", `${Math.round(upPrevH)}px`);
-    $("up-preview-resizer")?.setAttribute("aria-valuenow", String(Math.round(upPrevH)));
+    const upPrevH = Math.round(Math.min(680, Math.max(200, Number(data.up_preview_height) || LAYOUT_DEFAULTS.up_preview_height)));
+    if (setRootVarIfChanged("up_preview_height", "--up-preview-height", `${upPrevH}px`)) {
+      $("up-preview-resizer")?.setAttribute("aria-valuenow", String(upPrevH));
+    }
 
-    const upModH = Math.min(520, Math.max(130, Number(data.up_models_height) || LAYOUT_DEFAULTS.up_models_height));
-    root.style.setProperty("--up-models-height", `${Math.round(upModH)}px`);
-    $("up-sidebar-resizer")?.setAttribute("aria-valuenow", String(Math.round(upModH)));
+    const upModH = Math.round(Math.min(520, Math.max(130, Number(data.up_models_height) || LAYOUT_DEFAULTS.up_models_height)));
+    if (setRootVarIfChanged("up_models_height", "--up-models-height", `${upModH}px`)) {
+      $("up-sidebar-resizer")?.setAttribute("aria-valuenow", String(upModH));
+    }
   }
 
   function setupSplitResizer(el, opts) {
@@ -410,12 +1199,49 @@
     let pointerId = null;
     let startClient = 0;
     let startVal = 0;
+    let cachedZoom = 1;
+    let cachedMin = 0;
+    let cachedMax = 0;
+    let cachedParentW = 800;
     let lastRaw = 0;
     let lastClamped = 0;
+    let lastApplied = null;
     let willCollapse = false;
+    let pendingClient = null;
+    let rafId = 0;
+
+    const applyMoveFrame = () => {
+      rafId = 0;
+      if (!dragging || pendingClient == null) return;
+      const deltaCss = (pendingClient - startClient) / cachedZoom;
+      const raw = typeof opts.deltaToValue === "function"
+        ? opts.deltaToValue(startVal, deltaCss, el, cachedParentW)
+        : startVal + deltaCss;
+      lastRaw = raw;
+      lastClamped = Math.min(cachedMax, Math.max(cachedMin, raw));
+      const nextCollapse = typeof opts.collapseThreshold === "number" && raw < opts.collapseThreshold;
+      if (nextCollapse !== willCollapse) {
+        willCollapse = nextCollapse;
+        el.classList.toggle("will-collapse", willCollapse);
+      }
+      if (lastClamped !== lastApplied) {
+        lastApplied = lastClamped;
+        if (typeof opts.onChange === "function") {
+          opts.onChange(lastClamped);
+        }
+      }
+    };
 
     const finishDrag = (commit) => {
       if (!dragging) return;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (commit && pendingClient != null) {
+        applyMoveFrame();
+      }
+      pendingClient = null;
       dragging = false;
       el.classList.remove("dragging", "will-collapse");
       document.body.classList.remove(bodyClass);
@@ -443,9 +1269,15 @@
       dragging = true;
       pointerId = e.pointerId;
       startClient = axis === "x" ? e.clientX : e.clientY;
+      pendingClient = null;
+      cachedZoom = getUiZoom();
+      cachedMin = opts.getMin();
+      cachedMax = opts.getMax();
+      cachedParentW = el.parentElement ? Math.max(200, el.parentElement.clientWidth) : 800;
       startVal = opts.getValue();
       lastRaw = startVal;
       lastClamped = startVal;
+      lastApplied = startVal;
       willCollapse = false;
       el.classList.add("dragging");
       document.body.classList.add(bodyClass);
@@ -456,19 +1288,9 @@
 
     el.addEventListener("pointermove", (e) => {
       if (!dragging) return;
-      const curClient = axis === "x" ? e.clientX : e.clientY;
-      const deltaCss = (curClient - startClient) / getUiZoom();
-      const raw = typeof opts.deltaToValue === "function"
-        ? opts.deltaToValue(startVal, deltaCss, el)
-        : startVal + deltaCss;
-      const minV = opts.getMin();
-      const maxV = opts.getMax();
-      lastRaw = raw;
-      lastClamped = Math.min(maxV, Math.max(minV, raw));
-      willCollapse = typeof opts.collapseThreshold === "number" && raw < opts.collapseThreshold;
-      el.classList.toggle("will-collapse", willCollapse);
-      if (typeof opts.onChange === "function") {
-        opts.onChange(lastClamped);
+      pendingClient = axis === "x" ? e.clientX : e.clientY;
+      if (!rafId) {
+        rafId = requestAnimationFrame(applyMoveFrame);
       }
     });
 
@@ -541,7 +1363,19 @@
       const modalBody = document.querySelector(".modal-body");
       if (modalBody && typeof ResizeObserver === "function" && !modalBody.dataset.roBound) {
         modalBody.dataset.roBound = "1";
-        new ResizeObserver(() => applyLayoutFromSettings(state.settings)).observe(modalBody);
+        let modalRoRaf = 0;
+        let lastModalW = 0;
+        new ResizeObserver((entries) => {
+          const w = Math.round(entries[0]?.contentRect?.width || modalBody.clientWidth);
+          if (w === lastModalW) return;
+          lastModalW = w;
+          if (!modalRoRaf) {
+            modalRoRaf = requestAnimationFrame(() => {
+              modalRoRaf = 0;
+              applyLayoutFromSettings(state.settings);
+            });
+          }
+        }).observe(modalBody);
       }
       return;
     }
@@ -559,7 +1393,7 @@
       },
       onChange: (val) => {
         const v = Math.round(val);
-        document.documentElement.style.setProperty("--sidebar-width", `${v}px`);
+        setRootVarIfChanged("sidebar_width", "--sidebar-width", `${v}px`);
         $("sidebar-resizer")?.setAttribute("aria-valuenow", String(v));
       },
       onCommit: (val) => persistLayoutPatch({ sidebar_width: Math.round(val), sidebar_collapsed: false }),
@@ -573,7 +1407,19 @@
     const appBody = $("app-body");
     if (appBody && typeof ResizeObserver === "function" && !appBody.dataset.roBound) {
       appBody.dataset.roBound = "1";
-      new ResizeObserver(() => applyLayoutFromSettings(state.settings)).observe(appBody);
+      let bodyRoRaf = 0;
+      let lastBodyW = 0;
+      new ResizeObserver((entries) => {
+        const w = Math.round(entries[0]?.contentRect?.width || appBody.clientWidth);
+        if (w === lastBodyW) return;
+        lastBodyW = w;
+        if (!bodyRoRaf) {
+          bodyRoRaf = requestAnimationFrame(() => {
+            bodyRoRaf = 0;
+            applyLayoutFromSettings(state.settings);
+          });
+        }
+      }).observe(appBody);
     }
 
     // Converter Queue <-> Preview Splitters (all 3 modes share ratio)
@@ -586,17 +1432,18 @@
         getMin: () => 0.30,
         getMax: () => 0.72,
         getValue: () => Number(state.settings.conv_split_ratio) || LAYOUT_DEFAULTS.conv_split_ratio,
-        deltaToValue: (startRatio, deltaCss, el) => {
-          const parent = el.parentElement;
-          const totalW = parent ? Math.max(200, parent.clientWidth) : 800;
+        deltaToValue: (startRatio, deltaCss, el, cachedW) => {
+          const totalW = cachedW || (el.parentElement ? Math.max(200, el.parentElement.clientWidth) : 800);
           return startRatio + deltaCss / totalW;
         },
         onChange: (ratio) => {
           const pct = +(ratio * 100).toFixed(2);
-          document.documentElement.style.setProperty("--conv-split-left", `${pct}%`);
-          document.querySelectorAll(".conv-split-resizer").forEach((el) => {
-            el.setAttribute("aria-valuenow", String(Math.round(pct)));
-          });
+          if (setRootVarIfChanged("conv_split_ratio", "--conv-split-left", `${pct}%`)) {
+            const pctStr = String(Math.round(pct));
+            document.querySelectorAll(".conv-split-resizer").forEach((el) => {
+              el.setAttribute("aria-valuenow", pctStr);
+            });
+          }
         },
         onCommit: (ratio) => persistLayoutPatch({ conv_split_ratio: +ratio.toFixed(3) }),
       });
@@ -614,8 +1461,9 @@
       },
       onChange: (val) => {
         const v = Math.round(val);
-        document.documentElement.style.setProperty("--render-log-height", `${v}px`);
-        $("render-log-resizer")?.setAttribute("aria-valuenow", String(v));
+        if (setRootVarIfChanged("render_log_height", "--render-log-height", `${v}px`)) {
+          $("render-log-resizer")?.setAttribute("aria-valuenow", String(v));
+        }
       },
       onCommit: (val) => persistLayoutPatch({ render_log_height: Math.round(val) }),
     });
@@ -632,8 +1480,9 @@
       },
       onChange: (val) => {
         const v = Math.round(val);
-        document.documentElement.style.setProperty("--up-preview-height", `${v}px`);
-        $("up-preview-resizer")?.setAttribute("aria-valuenow", String(v));
+        if (setRootVarIfChanged("up_preview_height", "--up-preview-height", `${v}px`)) {
+          $("up-preview-resizer")?.setAttribute("aria-valuenow", String(v));
+        }
       },
       onCommit: (val) => persistLayoutPatch({ up_preview_height: Math.round(val) }),
     });
@@ -650,8 +1499,9 @@
       },
       onChange: (val) => {
         const v = Math.round(val);
-        document.documentElement.style.setProperty("--up-models-height", `${v}px`);
-        $("up-sidebar-resizer")?.setAttribute("aria-valuenow", String(v));
+        if (setRootVarIfChanged("up_models_height", "--up-models-height", `${v}px`)) {
+          $("up-sidebar-resizer")?.setAttribute("aria-valuenow", String(v));
+        }
       },
       onCommit: (val) => persistLayoutPatch({ up_models_height: Math.round(val) }),
     });
@@ -733,7 +1583,17 @@
     });
     const content = $("settings-content");
     if (content) content.scrollTop = 0;
-    if (tabName === "stats") renderStats();
+    if (tabName === "stats") {
+      renderStats();
+      if (typeof window.pywebview?.api?.get_all_stats === "function") {
+        window.pywebview.api.get_all_stats().then((fresh) => {
+          if (fresh && typeof fresh === "object") {
+            state.stats = fresh;
+            renderStats();
+          }
+        }).catch?.(() => {});
+      }
+    }
   }
 
   function setContainerDisabled(el, disabled) {
@@ -759,6 +1619,9 @@
 
     const tgWhisperOn = Boolean($("toggle-tg-whisper-enabled")?.checked);
     setContainerDisabled($("tg-whisper-children"), tgEnabled && tgRemote && !tgWhisperOn);
+
+    const tgUpscaleOn = Boolean($("toggle-tg-upscale-enabled")?.checked);
+    setContainerDisabled($("tg-upscale-children"), tgEnabled && tgRemote && !tgUpscaleOn);
 
     const autoSaveOn = Boolean($("toggle-auto-save")?.checked);
     setContainerDisabled($("row-auto-format"), !autoSaveOn);
@@ -1054,58 +1917,116 @@
   }
 
   function renderStats() {
-    const grid = $("stats-grid");
-    if (!grid) return;
+    const container = $("stats-sections");
+    if (!container) return;
 
-    let totalCount = 0;
-    let micCount = 0;
-    let fileCount = 0;
-    let totalWords = 0;
-    let totalSec = 0;
-    let topLang = "-";
+    const raw = state.stats && typeof state.stats === "object" ? state.stats : {};
+    const tools = raw.tools && typeof raw.tools === "object" ? raw.tools : {};
 
-    if (state.stats && typeof state.stats === "object") {
-      totalCount = Number(state.stats.total_count || 0);
-      micCount = Number(state.stats.mic_count || 0);
-      fileCount = Number(state.stats.file_count || 0);
-      totalWords = Number(state.stats.total_words || 0);
-      totalSec = Number(state.stats.total_sec || 0);
-      topLang = String(state.stats.top_lang || "-");
-    } else {
-      const items = state.history || [];
-      totalCount = items.length;
-      micCount = items.filter((i) => i.source_type === "mic").length;
-      fileCount = items.filter((i) => i.source_type === "file").length;
-      totalWords = items.reduce((acc, i) => acc + countWords(i.text || ""), 0);
-      totalSec = items.reduce((acc, i) => acc + Number(i.duration || 0), 0);
-      const langCounts = {};
-      for (const i of items) {
-        if (i.language) {
-          const key = i.language.toUpperCase();
-          langCounts[key] = (langCounts[key] || 0) + 1;
-        }
+    const renderData = tools.render || {};
+    const trData = tools.transcriber || raw || {};
+    const viewerData = tools.viewer || {};
+    const convData = tools.converter || {};
+    const upData = tools.upscaler || {};
+
+    const totalTrWords = Number(trData.total_words || 0) + Number(trData.dictation_words || 0);
+    const totalTrSec = Number(trData.total_sec || 0) + Number(trData.dictation_sec || 0);
+
+    const sectionDefs = {
+      render: {
+        title: "Blender Рендер",
+        badge: `${formatNumberSpaced(renderData.frames_rendered || 0)} кадров`,
+        cards: [
+          { value: formatNumberSpaced(renderData.frames_rendered || 0), label: "Отрендерено кадров" },
+          { value: formatDurationHuman(renderData.render_time_sec || 0), label: "Суммарное время рендера" },
+          { value: formatNumberSpaced(renderData.scenes_rendered || 0), label: "Завершено сцен" },
+          { value: formatNumberSpaced(renderData.jobs_completed || 0), label: "Запусков очереди" },
+          { value: formatNumberSpaced(renderData.partial_frames_rendered || 0), label: "Дорендер кадров" },
+          { value: formatNumberSpaced(renderData.projects_count || 0), label: "Проектов открыто" },
+        ],
+      },
+      transcriber: {
+        title: "Аудио в текст",
+        badge: `${formatNumberSpaced(trData.total_count || 0)} записей`,
+        cards: [
+          { value: formatNumberSpaced(trData.total_count || 0), label: "Всего расшифровок" },
+          { value: formatNumberSpaced(totalTrWords), label: "Слов распознано" },
+          { value: formatDurationHuman(totalTrSec), label: "Аудио обработано" },
+          { value: `${Number(trData.mic_count || 0)} / ${Number(trData.file_count || 0)}`, label: "Микрофон / Файлы" },
+          { value: formatNumberSpaced(trData.dictation_count || 0), label: "Диктовок в курсор" },
+          { value: String(trData.top_lang || "-"), label: "Основной язык" },
+        ],
+      },
+      viewer: {
+        title: "Просмотр",
+        badge: `${formatNumberSpaced(viewerData.images_opened || 0)} изображений`,
+        cards: [
+          { value: formatNumberSpaced(viewerData.images_opened || 0), label: "Открыто изображений" },
+          { value: formatNumberSpaced(viewerData.hdr_opened || 0), label: "EXR / HDR кадров" },
+          { value: formatNumberSpaced(viewerData.sequences_loaded || 0), label: "Загружено секвенций" },
+          { value: formatNumberSpaced(viewerData.sequence_frames_loaded || 0), label: "Кадров в секвенциях" },
+        ],
+      },
+      converter: {
+        title: "Конвертер",
+        badge: formatBytesHuman(convData.output_bytes || 0),
+        cards: [
+          { value: formatNumberSpaced(convData.images_converted || 0), label: "Фото сконвертировано" },
+          { value: formatNumberSpaced(convData.videos_encoded || 0), label: "Видео и анимаций" },
+          { value: formatNumberSpaced(convData.audio_converted || 0), label: "Аудио сконвертировано" },
+          { value: formatNumberSpaced(convData.bg_removed || 0), label: "Удалений фона (AI)" },
+          { value: formatNumberSpaced(convData.palettes_extracted || 0), label: "Палитр извлечено" },
+          { value: formatBytesHuman(convData.output_bytes || 0), label: "Объём результатов" },
+        ],
+      },
+      upscaler: {
+        title: "Апскейл",
+        badge: `${formatNumberSpaced(upData.images_upscaled || 0)} фото`,
+        cards: [
+          { value: formatNumberSpaced(upData.images_upscaled || 0), label: "Увеличено изображений" },
+          { value: `${Number(upData.output_megapixels || 0).toFixed(1)} Мп`, label: "Обработано мегапикселей" },
+          { value: formatNumberSpaced(upData.faces_restored || 0), label: "Восстановлено лиц" },
+          { value: formatDurationHuman(upData.upscale_time_sec || 0), label: "Время работы AI" },
+        ],
+      },
+    };
+
+    const order = resolveTabOrder(state.settings.tab_order);
+    container.innerHTML = "";
+    for (const toolId of order) {
+      const def = sectionDefs[toolId];
+      if (!def) continue;
+      const meta = state.tabMeta.get(toolId);
+
+      const section = document.createElement("section");
+      section.className = "stats-tool-section";
+      section.dataset.statsTool = toolId;
+
+      const head = document.createElement("div");
+      head.className = "stats-section-head";
+      head.innerHTML = `
+        <div class="stats-section-title-wrap">
+          <span class="stats-section-icon">${meta?.iconHtml || ""}</span>
+          <h4 class="stats-section-title"></h4>
+        </div>
+        <span class="stats-section-badge"></span>
+      `;
+      head.querySelector(".stats-section-title").textContent = def.title;
+      head.querySelector(".stats-section-badge").textContent = def.badge;
+      section.appendChild(head);
+
+      const grid = document.createElement("div");
+      grid.className = "stats-grid";
+      for (const c of def.cards) {
+        const el = document.createElement("div");
+        el.className = "stat-card";
+        el.innerHTML = `<div class="stat-value"></div><div class="stat-label"></div>`;
+        el.querySelector(".stat-value").textContent = c.value;
+        el.querySelector(".stat-label").textContent = c.label;
+        grid.appendChild(el);
       }
-      topLang = Object.entries(langCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || "-";
-    }
-
-    const totalMin = (totalSec / 60).toFixed(1);
-
-    const cards = [
-      { value: String(totalCount), label: "Всего расшифровок" },
-      { value: String(totalWords), label: "Слов распознано" },
-      { value: `${totalMin} мин`, label: "Аудио обработано" },
-      { value: `${micCount} / ${fileCount}`, label: "Микрофон / Файлы" },
-      { value: topLang, label: "Основной язык" },
-    ];
-
-    grid.innerHTML = "";
-    for (const c of cards) {
-      const el = document.createElement("div");
-      el.className = "stat-card";
-      el.innerHTML = `<div class="stat-value"></div><div class="stat-label"></div>`;
-      el.querySelector(".stat-value").textContent = c.value;
-      el.querySelector(".stat-label").textContent = c.label;
-      grid.appendChild(el);
+      section.appendChild(grid);
+      container.appendChild(section);
     }
   }
 
@@ -1137,36 +2058,6 @@
       badge.textContent = "Выключен";
       badge.classList.add("meta-pill-off");
       badge.title = "";
-    }
-    renderMiniAppBadge();
-  }
-
-  function renderMiniAppBadge() {
-    const badge = $("tg-miniapp-status-badge");
-    const desc = $("tg-miniapp-status-desc");
-    if (!badge) return;
-    const ms = state.miniappStatus || {};
-    const status = ms.status || "stopped";
-    if (status === "online") {
-      badge.textContent = "Онлайн";
-      badge.classList.remove("meta-pill-off");
-      badge.title = ms.url || "";
-      if (desc) desc.textContent = "Кнопка «Пульт» в меню чата активна (доступ защищён подписью Telegram)";
-    } else if (status === "downloading" || status === "starting") {
-      badge.textContent = status === "downloading" ? "Скачивание..." : "Подключение...";
-      badge.classList.add("meta-pill-off");
-      badge.title = ms.message || "";
-      if (desc && ms.message) desc.textContent = ms.message;
-    } else if (status === "error") {
-      badge.textContent = "Ошибка";
-      badge.classList.add("meta-pill-off");
-      badge.title = ms.error || ms.message || "";
-      if (desc) desc.textContent = ms.error || "Не удалось поднять туннель Cloudflare";
-    } else {
-      badge.textContent = "Выключен";
-      badge.classList.add("meta-pill-off");
-      badge.title = "";
-      if (desc) desc.textContent = "Добавляет кнопку «Пульт» в меню чата с мобильным интерфейсом (через бесплатный HTTPS-туннель Cloudflare)";
     }
   }
 
@@ -1218,7 +2109,7 @@
       $("toggle-autostart-windows").checked = Boolean(s.autostart_windows);
     }
     if ($("toggle-start-minimized")) {
-      $("toggle-start-minimized").checked = s.start_minimized_to_tray !== false;
+      $("toggle-start-minimized").checked = Boolean(s.start_minimized_to_tray);
     }
     if ($("toggle-close-to-tray")) {
       $("toggle-close-to-tray").checked = Boolean(s.close_to_tray);
@@ -1238,9 +2129,6 @@
     if ($("toggle-tg-remote")) {
       $("toggle-tg-remote").checked = s.telegram_remote_enabled !== false;
     }
-    if ($("toggle-tg-miniapp")) {
-      $("toggle-tg-miniapp").checked = s.telegram_miniapp_enabled !== false;
-    }
     if ($("toggle-tg-startup")) {
       $("toggle-tg-startup").checked = Boolean(s.telegram_notify_on_startup);
     }
@@ -1250,8 +2138,6 @@
     if ($("input-tg-projects-dir")) {
       $("input-tg-projects-dir").value = s.telegram_projects_dir || "";
     }
-    setInputValueIfIdle("input-cf-tunnel-token", s.cloudflare_tunnel_token || "");
-    setInputValueIfIdle("input-cf-tunnel-url", s.cloudflare_tunnel_url || "");
     if ($("toggle-tg-whisper-enabled")) {
       $("toggle-tg-whisper-enabled").checked = s.tg_whisper_enabled !== false;
     }
@@ -1266,6 +2152,24 @@
     }
     if ($("select-tg-whisper-during-render")) {
       $("select-tg-whisper-during-render").value = s.tg_whisper_during_render || "cpu";
+    }
+    if ($("toggle-tg-upscale-enabled")) {
+      $("toggle-tg-upscale-enabled").checked = s.tg_upscale_enabled !== false;
+    }
+    if ($("select-tg-upscale-model")) {
+      $("select-tg-upscale-model").value = s.tg_upscale_model || "auto";
+    }
+    if ($("select-tg-upscale-scale")) {
+      $("select-tg-upscale-scale").value = s.tg_upscale_scale || "4x";
+    }
+    if ($("select-tg-upscale-format")) {
+      $("select-tg-upscale-format").value = s.tg_upscale_format || "PNG";
+    }
+    if ($("select-tg-upscale-face-restore")) {
+      $("select-tg-upscale-face-restore").value = s.tg_upscale_face_restore || "none";
+    }
+    if ($("select-tg-upscale-during-render")) {
+      $("select-tg-upscale-during-render").value = s.tg_upscale_during_render || "ask";
     }
     renderTelegramBotBadge();
 
@@ -1322,6 +2226,7 @@
     if (rebuildLists) {
       renderThemesGrid();
       renderAccentPalette();
+      renderTabOrderSettings();
       renderFontSelectors();
       renderBlenderInstallations();
       renderDevicesSelect();
@@ -1355,6 +2260,17 @@
         window.pywebview?.api?.close_settings_window();
       }
     });
+
+    // Prevent WebView2 from navigating to dropped files inside the detached Settings window
+    document.addEventListener("dragstart", (e) => {
+      if (e.target && e.target.closest?.("input, textarea")) return;
+      e.preventDefault();
+    });
+    window.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+    });
+    window.addEventListener("drop", (e) => e.preventDefault());
 
     // Appearance & Themes
     $("btn-import-theme").addEventListener("click", async () => {
@@ -1404,7 +2320,7 @@
       const val = Number(e.target.value);
       $("val-font-size").textContent = `${val} px`;
       state.settings.transcript_font_size = val;
-      applyAppearance();
+      document.documentElement.style.setProperty("--transcript-size", `${val}px`);
     });
     $("range-font-size").addEventListener("change", (e) => {
       patchSettings({ transcript_font_size: Number(e.target.value) });
@@ -1414,7 +2330,7 @@
       const val = Number(e.target.value);
       $("val-line-height").textContent = val.toFixed(2);
       state.settings.transcript_line_height = val;
-      applyAppearance();
+      document.documentElement.style.setProperty("--transcript-lh", String(val));
     });
     $("range-line-height").addEventListener("change", (e) => {
       patchSettings({ transcript_line_height: Number(e.target.value) });
@@ -1423,6 +2339,38 @@
     $("btn-reset-appearance").addEventListener("click", async () => {
       await window.pywebview.api.reset_settings("appearance");
       showToast("Оформление сброшено", "success");
+    });
+    $("btn-reset-tab-order")?.addEventListener("click", async () => {
+      collectTabMetadataFromDOM();
+      const defOrder = [...(state.defaultTabOrder.length ? state.defaultTabOrder : VALID_TOOLS)];
+      await patchSettings({ tab_order: defOrder });
+      renderTabOrderSettings();
+      renderStats();
+      showToast("Порядок вкладок сброшен");
+    });
+    $("btn-reset-stats")?.addEventListener("click", async () => {
+      const btn = $("btn-reset-stats");
+      if (!btn) return;
+      if (!state.statsResetConfirmPending) {
+        state.statsResetConfirmPending = true;
+        btn.textContent = "Точно сбросить?";
+        showToast("Нажми ещё раз в течение 4 сек для сброса статистики");
+        clearTimeout(state.statsResetConfirmTimer);
+        state.statsResetConfirmTimer = setTimeout(() => {
+          state.statsResetConfirmPending = false;
+          btn.textContent = "Сбросить статистику";
+        }, 4000);
+        return;
+      }
+      clearTimeout(state.statsResetConfirmTimer);
+      state.statsResetConfirmPending = false;
+      btn.textContent = "Сбросить статистику";
+      const res = await window.pywebview.api.reset_stats();
+      if (res?.ok && res.stats) {
+        state.stats = res.stats;
+        renderStats();
+        showToast("Счётчики статистики сброшены", "success");
+      }
     });
     $("btn-reset-window-size").addEventListener("click", async () => {
       await window.pywebview.api.reset_window_size();
@@ -1520,7 +2468,10 @@
       syncDependentSettingStates();
       patchSettings({ telegram_enabled: e.target.checked });
     });
-    $("input-tg-token").addEventListener("change", (e) => patchSettings({ telegram_bot_token: e.target.value.trim() }));
+    $("input-tg-token").addEventListener("change", (e) => {
+      if (state.tgDetectClickPending) return;
+      patchSettings({ telegram_bot_token: e.target.value.trim() });
+    });
     $("input-tg-chat-id").addEventListener("change", (e) => patchSettings({ telegram_chat_id: e.target.value.trim() }));
     $("toggle-tg-each-scene").addEventListener("change", (e) => {
       patchSettings({ telegram_notify_each_scene: e.target.checked });
@@ -1531,13 +2482,6 @@
     $("toggle-tg-remote")?.addEventListener("change", (e) => {
       syncDependentSettingStates();
       patchSettings({ telegram_remote_enabled: e.target.checked });
-    });
-    $("toggle-tg-miniapp")?.addEventListener("change", (e) => {
-      patchSettings({ telegram_miniapp_enabled: e.target.checked });
-    });
-    $("btn-tg-miniapp-restart")?.addEventListener("click", async () => {
-      await window.pywebview.api.restart_miniapp_tunnel();
-      showToast("Перезапускаю туннель Mini App...");
     });
     $("toggle-tg-startup")?.addEventListener("change", (e) => {
       patchSettings({ telegram_notify_on_startup: e.target.checked });
@@ -1557,12 +2501,6 @@
       if ($("input-tg-projects-dir")) $("input-tg-projects-dir").value = "";
       showToast("Папка сброшена (бот покажет список дисков)");
     });
-    $("input-cf-tunnel-token")?.addEventListener("change", (e) => {
-      patchSettings({ cloudflare_tunnel_token: e.target.value.trim() });
-    });
-    $("input-cf-tunnel-url")?.addEventListener("change", (e) => {
-      patchSettings({ cloudflare_tunnel_url: e.target.value.trim() });
-    });
     $("toggle-tg-whisper-enabled")?.addEventListener("change", (e) => {
       syncDependentSettingStates();
       patchSettings({ tg_whisper_enabled: e.target.checked });
@@ -1579,7 +2517,33 @@
     $("select-tg-whisper-during-render")?.addEventListener("change", (e) => {
       patchSettings({ tg_whisper_during_render: e.target.value });
     });
+    $("toggle-tg-upscale-enabled")?.addEventListener("change", (e) => {
+      syncDependentSettingStates();
+      patchSettings({ tg_upscale_enabled: e.target.checked });
+    });
+    $("select-tg-upscale-model")?.addEventListener("change", (e) => {
+      patchSettings({ tg_upscale_model: e.target.value });
+    });
+    $("select-tg-upscale-scale")?.addEventListener("change", (e) => {
+      patchSettings({ tg_upscale_scale: e.target.value });
+    });
+    $("select-tg-upscale-format")?.addEventListener("change", (e) => {
+      patchSettings({ tg_upscale_format: e.target.value });
+    });
+    $("select-tg-upscale-face-restore")?.addEventListener("change", (e) => {
+      patchSettings({ tg_upscale_face_restore: e.target.value });
+    });
+    $("select-tg-upscale-during-render")?.addEventListener("change", (e) => {
+      patchSettings({ tg_upscale_during_render: e.target.value });
+    });
+    $("btn-tg-detect").addEventListener("mousedown", () => {
+      state.tgDetectClickPending = true;
+      setTimeout(() => {
+        state.tgDetectClickPending = false;
+      }, 400);
+    });
     $("btn-tg-detect").addEventListener("click", async () => {
+      state.tgDetectClickPending = false;
       const btn = $("btn-tg-detect");
       const token = $("input-tg-token").value.trim();
       btn.disabled = true;
@@ -1753,6 +2717,9 @@
       btn.addEventListener("click", () => switchTool(btn.dataset.tool, true));
     });
 
+    bindTabDragReorder();
+    bindPowerPopoverEvents();
+
     // Horizontal mouse-wheel scroll on top workspace bar when many tabs exist
     const tabsBar = $("workspace-tabs");
     if (tabsBar) {
@@ -1788,33 +2755,64 @@
       window.pywebview.api.open_settings_window("");
     });
 
-    // Safe Global Drag & Drop Overlay
-    let dragDepth = 0;
+    // Block accidental native HTML5 dragstart inside WebView2 (prevents OLE DoDragDrop freeze)
+    document.addEventListener("dragstart", (e) => {
+      if (e.target && e.target.closest?.("input, textarea")) return;
+      e.preventDefault();
+    });
+
+    // Zero-overhead Native WebView2 Drag & Drop + Flicker-Free Overlay
+    let dragHideTimer = null;
     const hideDrag = () => {
-      dragDepth = 0;
+      if (dragHideTimer) {
+        clearTimeout(dragHideTimer);
+        dragHideTimer = null;
+      }
       $("drag-overlay")?.classList.add("hidden");
+    };
+    const showDrag = () => {
+      $("drag-overlay")?.classList.remove("hidden");
+      if (dragHideTimer) clearTimeout(dragHideTimer);
+      // Safety auto-hide if OS cancels drag outside WebView2 without firing dragleave/drop
+      dragHideTimer = setTimeout(hideDrag, 350);
     };
     const isFileDrag = (e) => {
       const types = e.dataTransfer?.types;
-      return types && Array.from(types).includes("Files");
+      return Boolean(types && Array.from(types).includes("Files"));
     };
 
     window.addEventListener("dragenter", (e) => {
       if (!isFileDrag(e)) return;
       e.preventDefault();
-      dragDepth += 1;
-      $("drag-overlay")?.classList.remove("hidden");
+      showDrag();
     });
     window.addEventListener("dragover", (e) => {
-      if (isFileDrag(e)) e.preventDefault();
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      showDrag();
     });
     window.addEventListener("dragleave", (e) => {
       if (!isFileDrag(e)) return;
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0 || !e.relatedTarget) hideDrag();
+      const outOfBounds =
+        e.clientX <= 0 ||
+        e.clientY <= 0 ||
+        e.clientX >= window.innerWidth ||
+        e.clientY >= window.innerHeight;
+      if (!e.relatedTarget || outOfBounds) hideDrag();
     });
     window.addEventListener("drop", (e) => {
-      if (isFileDrag(e)) e.preventDefault();
+      if (isFileDrag(e)) {
+        e.preventDefault();
+        const files = e.dataTransfer?.files;
+        if (files && files.length > 0 && window.chrome?.webview?.postMessageWithAdditionalObjects) {
+          try {
+            window.chrome.webview.postMessageWithAdditionalObjects("FilesDropped", files);
+          } catch (err) {
+            console.error("FilesDropped postMessage failed:", err);
+          }
+        }
+      }
       hideDrag();
     });
     window.addEventListener("dragend", hideDrag);
@@ -1826,6 +2824,7 @@
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         hideDrag();
+        togglePowerPopover(false);
         const dd = $("export-dropdown");
         if (dd && !dd.classList.contains("hidden")) {
           dd.classList.add("hidden");
@@ -1838,17 +2837,75 @@
   // ------------------------------------------------------------------
   // Unified Backend Event Router
   // ------------------------------------------------------------------
+  const APPEARANCE_KEYS = [
+    "theme",
+    "ui_scale",
+    "transcript_font_size",
+    "transcript_line_height",
+    "ui_font",
+    "transcript_font",
+    "accent_color",
+    "accent_shade",
+  ];
+  const LAYOUT_ONLY_KEYS = Object.keys(LAYOUT_DEFAULTS);
+
   window.__onBackendEvent = async (eventName, payload) => {
     if (eventName === "settings_updated") {
       if (payload && payload.settings) {
-        state.settings = payload.settings;
-        const wantedTheme = state.settings.theme;
+        const prev = state.settings || {};
+        const next = payload.settings;
+        state.settings = next;
+        const wantedTheme = next.theme;
+        let themeReloaded = false;
         if (wantedTheme && !state.themes.some((t) => t.id === wantedTheme)) {
           state.themes = await window.pywebview.api.get_themes();
+          themeReloaded = true;
           if (isSettingsWindow) renderThemesGrid();
         }
-        applyAppearance();
-        if (isSettingsWindow) syncSettingsValues();
+        const appearanceChanged =
+          themeReloaded || APPEARANCE_KEYS.some((k) => prev[k] !== next[k]);
+        const layoutChanged = LAYOUT_ONLY_KEYS.some((k) => prev[k] !== next[k]);
+        const nonTrivialChanged = Object.keys(next).some(
+          (k) =>
+            k !== "active_tool" &&
+            !LAYOUT_ONLY_KEYS.includes(k) &&
+            JSON.stringify(prev[k]) !== JSON.stringify(next[k])
+        );
+        if (appearanceChanged) {
+          applyAppearance();
+        } else {
+          if (layoutChanged) {
+            applyLayoutFromSettings(next);
+          }
+          if (!isSettingsWindow && nonTrivialChanged) {
+            modules.render?.onSettingsUpdated?.();
+            modules.transcriber?.onSettingsUpdated?.();
+            modules.viewer?.onSettingsUpdated?.();
+            modules.converter?.onSettingsUpdated?.();
+            modules.upscaler?.onSettingsUpdated?.();
+          }
+        }
+        if (layoutChanged || appearanceChanged) {
+          const layoutPatch = {};
+          for (const k of LAYOUT_ONLY_KEYS) {
+            if (next[k] !== undefined) layoutPatch[k] = next[k];
+          }
+          writeCachedLayout(layoutPatch);
+        }
+        if (isSettingsWindow) {
+          if (nonTrivialChanged || appearanceChanged) {
+            syncSettingsValues();
+            if (!state.tabOrderDragging) {
+              renderTabOrderSettings();
+            }
+            renderStats();
+          }
+          if (payload.error) {
+            showToast(payload.error, "error");
+          }
+        } else if (JSON.stringify(prev.tab_order) !== JSON.stringify(next.tab_order)) {
+          applyTabOrder(next.tab_order);
+        }
       }
       return;
     }
@@ -1899,15 +2956,8 @@
       return;
     }
 
-    if (eventName === "miniapp_status") {
-      state.miniappStatus = payload || {};
-      if (isSettingsWindow) renderMiniAppBadge();
-      else modules.render?.onSettingsUpdated?.();
-      return;
-    }
-
     if (eventName === "shutdown_state_changed") {
-      state.shutdownScheduled = Boolean(payload?.scheduled);
+      applyPowerState(payload || {});
       if (!isSettingsWindow) {
         modules.render?.onBackendEvent?.(eventName, payload);
       }
@@ -1969,13 +3019,20 @@
       state.models = initial.models || [];
       state.hardware = initial.hardware || {};
       state.renderStatus = initial.render_status || {};
-      state.shutdownScheduled = Boolean(initial.shutdown_scheduled);
+      applyPowerState(
+        initial.power_state || {
+          scheduled: Boolean(initial.shutdown_scheduled),
+          kind: String(initial.shutdown_kind || ""),
+          execute_at: 0,
+          remaining_sec: 0,
+        }
+      );
       state.tgBotStatus = initial.telegram_bot_status || {};
-      state.miniappStatus = initial.miniapp_status || {};
       state.viewerServer = initial.viewer_server || {};
       state.bgModelStatus = initial.bg_model_status || {};
       state.upscalerModels = initial.upscaler_models || {};
 
+      collectTabMetadataFromDOM();
       await registerCustomFonts(state.fonts);
       applyAppearance(true);
 
@@ -1992,7 +3049,9 @@
         return;
       }
 
+      applyTabOrder(state.settings.tab_order);
       bindSharedMainEvents();
+      updatePowerTicker();
       modules.render?.init?.();
       modules.transcriber?.init?.();
       modules.viewer?.init?.();

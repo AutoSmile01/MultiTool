@@ -31,11 +31,6 @@
   --warning: #facc15;
   --warning-soft: rgba(250, 204, 21, 0.16);
 
-  --radius-sm: 2px;
-  --radius-md: 2px;
-  --radius-lg: 2px;
-  --radius-pill: 2px;
-
   --shadow-modal: 0 0 42px rgba(167, 139, 250, 0.28);
   --wave-color: #c4b5fd;
   --wave-idle: rgba(167, 139, 250, 0.28);
@@ -57,11 +52,6 @@
 .workspace-bar {
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border-subtle);
-}
-
-.tool-tab {
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
 }
 
 .tool-tab.active {
@@ -125,7 +115,6 @@ body::before {
 }
 
 .floating-dock {
-  border-radius: 2px;
   border: 1px solid rgba(196, 181, 253, 0.65);
   box-shadow: 0 0 26px rgba(167, 139, 250, 0.26);
 }
@@ -134,16 +123,12 @@ body::before {
   background: var(--accent);
   color: var(--on-accent);
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   box-shadow: 0 0 14px var(--accent-glow);
 }
 
 .transcript-title-input,
 .project-title-text,
 .sidebar-section-label {
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   text-shadow: 0 0 10px rgba(196, 181, 253, 0.55), -1px 0 0 rgba(56, 189, 248, 0.35), 1px 0 0 rgba(244, 114, 182, 0.35);
 }
 

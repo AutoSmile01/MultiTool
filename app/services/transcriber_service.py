@@ -66,6 +66,7 @@ class TranscriberService:
         self._engine = WhisperEngine()
         self._hardware_cache: dict[str, Any] | None = None
         self._transcribing = False
+        self._starting_rec = False
         self._stopping_rec = False
         self._dictation_active = False
         self._dictation_transcribing = False
@@ -120,6 +121,17 @@ class TranscriberService:
                             removed += 1
                     except OSError:
                         pass
+            import shutil
+
+            for d in RECORDINGS_DIR.glob("tg_exp_*"):
+                try:
+                    if not d.is_dir():
+                        continue
+                    if max_age_sec <= 0.0 or (now - d.stat().st_mtime) >= max_age_sec:
+                        shutil.rmtree(d, ignore_errors=True)
+                        removed += 1
+                except OSError:
+                    pass
         except OSError:
             pass
         return removed
@@ -165,7 +177,13 @@ class TranscriberService:
 
     def is_busy(self) -> bool:
         with self._lock:
-            if self._transcribing or self._dictation_active or self._dictation_transcribing:
+            if (
+                self._transcribing
+                or self._starting_rec
+                or self._stopping_rec
+                or self._dictation_active
+                or self._dictation_transcribing
+            ):
                 return True
         return bool(self._recorder.get_status().get("recording"))
 
@@ -281,10 +299,20 @@ class TranscriberService:
     # ------------------------------------------------------------------
     # History & Statistics
     # ------------------------------------------------------------------
-    def compute_history_stats(self) -> dict[str, Any]:
+    def _emit_stats_updated(self) -> None:
+        if hasattr(self._api, "emit_stats_updated"):
+            self._api.emit_stats_updated()
+        else:
+            self._api._emit(
+                "stats_updated",
+                {"stats": self.compute_history_stats()},
+                target="settings",
+            )
+
+    def compute_history_stats(self, *, exclude_dictation: bool = False) -> dict[str, Any]:
         with self._lock:
             items = list(self._history)
-        total_count = len(items)
+        total_count = 0
         mic_count = 0
         file_count = 0
         total_words = 0
@@ -292,6 +320,9 @@ class TranscriberService:
         lang_counts: dict[str, int] = {}
         for i in items:
             st = i.get("source_type")
+            if exclude_dictation and st == "dictation":
+                continue
+            total_count += 1
             if st == "mic":
                 mic_count += 1
             elif st == "file":
@@ -311,6 +342,7 @@ class TranscriberService:
             "total_words": total_words,
             "total_sec": round(total_sec, 1),
             "top_lang": top_lang,
+            "language_counts": lang_counts,
         }
 
     def compact_history_list(self) -> list[dict[str, Any]]:
@@ -319,7 +351,9 @@ class TranscriberService:
         compact: list[dict[str, Any]] = []
         for item in items:
             slim = {k: v for k, v in item.items() if k != "segments"}
-            slim["has_segments"] = bool(item.get("segments") or item.get("segments_sidecar"))
+            slim["has_segments"] = bool(
+                item.get("segments") or item.get("segments_external") or item.get("has_segments")
+            )
             compact.append(slim)
         return compact
 
@@ -329,8 +363,8 @@ class TranscriberService:
             if item is None:
                 return {"ok": False, "error": "Запись не найдена"}
             item_copy = copy.deepcopy(item)
-        if item_copy.get("segments_sidecar") and not item_copy.get("segments"):
-            item_copy["segments"] = load_history_item_segments(item_id)
+        if item_copy.get("segments_external") and not item_copy.get("segments"):
+            item_copy["segments"] = load_history_item_segments(item_id) or []
         return {"ok": True, "item": item_copy}
 
     # ------------------------------------------------------------------
@@ -403,18 +437,24 @@ class TranscriberService:
     def start_recording(self, append_to_id: str | None = None) -> dict[str, Any]:
         self._cancel_idle_unload_timer()
         with self._lock:
-            if self._transcribing or self._stopping_rec:
-                return {"ok": False, "error": "Дождись окончания текущей расшифровки"}
-        if self._recorder.get_status().get("recording"):
-            return {"ok": False, "error": "Запись уже идёт"}
+            if (
+                self._transcribing
+                or self._starting_rec
+                or self._stopping_rec
+                or self._dictation_active
+                or self._dictation_transcribing
+            ):
+                return {"ok": False, "error": "Дождись окончания текущей расшифровки или диктовки"}
+            if self._recorder.get_status().get("recording"):
+                return {"ok": False, "error": "Запись уже идёт"}
+            self._starting_rec = True
+            self._append_target_id = append_to_id or None
+            target_id = self._append_target_id
 
         cur_s = self._api.get_settings_snapshot()
         mic_id = cur_s.get("mic_device")
         mic_name = str(cur_s.get("mic_device_name") or "")
         try:
-            with self._lock:
-                self._append_target_id = append_to_id or None
-                target_id = self._append_target_id
             self._recorder.start(
                 device=int(mic_id) if mic_id is not None else None,
                 device_name=mic_name,
@@ -426,16 +466,21 @@ class TranscriberService:
             with self._lock:
                 self._append_target_id = None
             return {"ok": False, "error": f"Не удалось открыть микрофон: {exc}"}
+        finally:
+            with self._lock:
+                self._starting_rec = False
 
     def pause_recording(self) -> dict[str, Any]:
         paused = self._recorder.pause()
         return {"ok": True, "paused": paused}
 
     def cancel_recording(self) -> dict[str, Any]:
+        with self._lock:
+            if self._dictation_active or self._dictation_transcribing:
+                return {"ok": False, "error": "Сейчас активна диктовка"}
+            self._append_target_id = None
         with self._live_lock:
             self._live_stop.set()
-        with self._lock:
-            self._append_target_id = None
         self._recorder.cancel()
         return {"ok": True}
 
@@ -445,8 +490,8 @@ class TranscriberService:
         with self._lock:
             if self._stopping_rec:
                 return {"ok": False, "error": "Остановка записи уже выполняется"}
-            if self._transcribing:
-                return {"ok": False, "error": "Уже идёт расшифровка"}
+            if self._transcribing or self._dictation_active or self._dictation_transcribing:
+                return {"ok": False, "error": "Уже идёт расшифровка или диктовка"}
             self._stopping_rec = True
             append_to_id = self._append_target_id
             self._append_target_id = None
@@ -468,6 +513,7 @@ class TranscriberService:
                 auto_copy=from_hotkey and bool(cur_s.get("hotkey_auto_copy")),
                 append_to_id=append_to_id,
                 cleanup_temp_audio=True,
+                from_stopping=True,
             )
             if not res.get("ok") and wav_path is not None:
                 try:
@@ -483,8 +529,14 @@ class TranscriberService:
         if self._recorder.get_status().get("recording"):
             return {"ok": False, "error": "Сначала останови или отмени текущую запись"}
         with self._lock:
-            if self._transcribing:
-                return {"ok": False, "error": "Уже идёт расшифровка"}
+            if (
+                self._transcribing
+                or self._starting_rec
+                or self._stopping_rec
+                or self._dictation_active
+                or self._dictation_transcribing
+            ):
+                return {"ok": False, "error": "Уже идёт расшифровка или диктовка"}
         p = Path(file_path)
         if not p.exists() or not p.is_file():
             return {"ok": False, "error": "Файл не найден"}
@@ -535,7 +587,7 @@ class TranscriberService:
         fg_hwnd = get_foreground_window()
 
         with self._lock:
-            if self._transcribing or self._dictation_transcribing or self._stopping_rec:
+            if self._transcribing or self._dictation_transcribing or self._stopping_rec or self._starting_rec:
                 self._hud.show_status(
                     "Занято расшифровкой",
                     kind="warning",
@@ -546,17 +598,18 @@ class TranscriberService:
                     target_hwnd=fg_hwnd,
                 )
                 return {"ok": False, "error": "Занято расшифровкой"}
-        if self._recorder.get_status().get("recording"):
-            self._hud.show_status(
-                "Идёт обычная запись",
-                kind="warning",
-                duration_sec=1.4,
-                position=hud_pos,
-                bg_hex=bg_hex,
-                accent_hex=acc_hex,
-                target_hwnd=fg_hwnd,
-            )
-            return {"ok": False, "error": "Идёт обычная запись"}
+            if self._recorder.get_status().get("recording"):
+                self._hud.show_status(
+                    "Идёт обычная запись",
+                    kind="warning",
+                    duration_sec=1.4,
+                    position=hud_pos,
+                    bg_hex=bg_hex,
+                    accent_hex=acc_hex,
+                    target_hwnd=fg_hwnd,
+                )
+                return {"ok": False, "error": "Идёт обычная запись"}
+            self._starting_rec = True
 
         self._cancel_idle_unload_timer()
         mic_id = cur_s.get("mic_device")
@@ -566,6 +619,9 @@ class TranscriberService:
                 device=int(mic_id) if mic_id is not None else None,
                 device_name=mic_name,
             )
+            with self._lock:
+                self._dictation_active = True
+                self._dictation_hwnd = fg_hwnd
         except Exception as exc:
             if cur_s.get("dictation_sound_feedback", True):
                 play_dictation_sound("error")
@@ -579,10 +635,9 @@ class TranscriberService:
                 target_hwnd=fg_hwnd,
             )
             return {"ok": False, "error": str(exc)}
-
-        with self._lock:
-            self._dictation_active = True
-            self._dictation_hwnd = fg_hwnd
+        finally:
+            with self._lock:
+                self._starting_rec = False
 
         if hasattr(self._api, "set_dictation_cancel_hotkey"):
             self._api.set_dictation_cancel_hotkey(True)
@@ -672,16 +727,38 @@ class TranscriberService:
                     self._hud.show_status("Речь не распознана", kind="warning", duration_sec=1.2)
                     return
 
+                dict_words = len(final_text.strip().split())
+                dict_dur = round(float(result.get("duration") or duration), 2)
+                stats_svc = getattr(self._api, "_stats", None)
+                if stats_svc is not None:
+                    try:
+                        stats_svc.record_dictation(
+                            dict_words,
+                            dict_dur,
+                            language=str(result.get("language") or ""),
+                        )
+                    except Exception:
+                        pass
+
                 if cur_s.get("dictation_save_to_history", False):
                     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    dict_segments = copy.deepcopy(result.get("segments") or [])
+                    if cur_s.get("replacements_enabled", True):
+                        rules = cur_s.get("word_replacements") or []
+                        if rules:
+                            for seg in dict_segments:
+                                if isinstance(seg, dict) and seg.get("text"):
+                                    seg["text"] = self.apply_word_replacements(
+                                        str(seg.get("text", "")), rules
+                                    )
                     new_item: dict[str, Any] = {
                         "id": str(uuid.uuid4()),
                         "title": f"Диктовка {datetime.now().strftime('%d.%m %H:%M')}",
                         "text": final_text.strip(),
-                        "segments": result.get("segments") or [],
+                        "segments": dict_segments,
                         "speakers": {},
                         "language": result.get("language") or "",
-                        "duration": round(float(result.get("duration") or duration), 2),
+                        "duration": dict_dur,
                         "model": result.get("model") or str(cur_s.get("model", "")),
                         "device": result.get("device") or use_device,
                         "source_type": "dictation",
@@ -693,8 +770,12 @@ class TranscriberService:
                         self._history.insert(0, new_item)
                         save_history(self._history)
                         item_snap = copy.deepcopy(new_item)
-                    self._api._emit("transcribe_done", {"item": item_snap, "updated": False}, target="main")
-                    self._api._emit("stats_updated", {"stats": self.compute_history_stats()}, target="settings")
+                    self._api._emit(
+                        "transcribe_done",
+                        {"item": item_snap, "updated": False, "background": True},
+                        target="main",
+                    )
+                    self._emit_stats_updated()
 
                 paste_res = paste_text_to_active_window(
                     final_text,
@@ -741,23 +822,36 @@ class TranscriberService:
         save_to_history: bool = True,
         replace_item_id: str | None = None,
         on_status: Any = None,
+        stop_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Transcribe an audio/video file synchronously for background callers (e.g. Telegram bot)."""
         p = Path(audio_path)
         if not p.is_file():
             return {"ok": False, "error": "Файл не найден"}
 
-        # Wait briefly if another transcription is active
+        # Wait briefly if another transcription or recording stop is active
         wait_deadline = time.monotonic() + 120.0
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return {"ok": False, "error": "Операция отменена"}
             with self._lock:
-                if not self._transcribing and not self._dictation_active and not self._dictation_transcribing:
+                if (
+                    not self._transcribing
+                    and not self._starting_rec
+                    and not self._stopping_rec
+                    and not self._dictation_active
+                    and not self._dictation_transcribing
+                ):
                     if not self._recorder.get_status().get("recording"):
                         self._transcribing = True
                         break
             if time.monotonic() >= wait_deadline:
                 return {"ok": False, "error": "Расшифровщик занят другой задачей"}
-            time.sleep(0.25)
+            if stop_event is not None:
+                if stop_event.wait(0.25):
+                    return {"ok": False, "error": "Операция отменена"}
+            else:
+                time.sleep(0.25)
 
         self._cancel_idle_unload_timer()
         self._engine.reset_cancel()
@@ -851,17 +945,28 @@ class TranscriberService:
                         save_history(self._history)
                 item_snapshot = copy.deepcopy(new_item)
 
+            if not updated_existing:
+                stats_svc = getattr(self._api, "_stats", None)
+                if stats_svc is not None:
+                    try:
+                        ext_words = len(final_text.strip().split()) if final_text else 0
+                        stats_svc.record_transcription(
+                            source_type=source_type,
+                            words=ext_words,
+                            duration_sec=float(result.get("duration") or 0.0),
+                            language=str(result.get("language") or ""),
+                            count=1,
+                        )
+                    except Exception:
+                        pass
+
             if save_to_history:
                 self._api._emit(
                     "transcribe_done",
-                    {"item": item_snapshot, "updated": updated_existing},
+                    {"item": item_snapshot, "updated": updated_existing, "background": True},
                     target="main",
                 )
-                self._api._emit(
-                    "stats_updated",
-                    {"stats": self.compute_history_stats()},
-                    target="settings",
-                )
+                self._emit_stats_updated()
 
             return {
                 "ok": True,
@@ -889,12 +994,20 @@ class TranscriberService:
         auto_copy: bool,
         append_to_id: str | None = None,
         cleanup_temp_audio: bool = False,
+        from_stopping: bool = False,
     ) -> dict[str, Any]:
         self._cancel_idle_unload_timer()
         with self._lock:
-            if self._transcribing:
-                return {"ok": False, "error": "Уже идёт расшифровка"}
+            if (
+                self._transcribing
+                or self._dictation_active
+                or self._dictation_transcribing
+                or (self._stopping_rec and not from_stopping)
+            ):
+                return {"ok": False, "error": "Уже идёт расшифровка или диктовка"}
             self._transcribing = True
+            if from_stopping:
+                self._stopping_rec = False
 
         # Reset cancel synchronously before worker launch so an immediate cancel() is never lost
         self._engine.reset_cancel()
@@ -1067,6 +1180,20 @@ class TranscriberService:
                         save_history(self._history)
                         item_snapshot = copy.deepcopy(new_item)
 
+                stats_svc = getattr(self._api, "_stats", None)
+                if stats_svc is not None:
+                    try:
+                        job_words = len(final_text.strip().split()) if final_text else 0
+                        stats_svc.record_transcription(
+                            source_type=source_type,
+                            words=job_words,
+                            duration_sec=float(result.get("duration") or 0.0),
+                            language=str(result.get("language") or ""),
+                            count=0 if updated_existing else 1,
+                        )
+                    except Exception:
+                        pass
+
                 if auto_copy and final_text:
                     self._api.copy_to_clipboard(final_text)
 
@@ -1075,11 +1202,7 @@ class TranscriberService:
                     {"item": item_snapshot, "updated": updated_existing},
                     target="main",
                 )
-                self._api._emit(
-                    "stats_updated",
-                    {"stats": self.compute_history_stats()},
-                    target="settings",
-                )
+                self._emit_stats_updated()
             except Exception as exc:
                 self._api._emit("transcribe_error", {"error": str(exc)}, target="all")
             finally:
@@ -1117,11 +1240,7 @@ class TranscriberService:
                     break
             else:
                 return {"ok": False, "error": "Запись не найдена"}
-        self._api._emit(
-            "stats_updated",
-            {"stats": self.compute_history_stats()},
-            target="settings",
-        )
+        self._emit_stats_updated()
         return {"ok": True, "item": item_snapshot}
 
     def apply_replacements_to_item(
@@ -1157,11 +1276,7 @@ class TranscriberService:
             self._sync_saved_file(item)
             item_snapshot = copy.deepcopy(item)
 
-        self._api._emit(
-            "stats_updated",
-            {"stats": self.compute_history_stats()},
-            target="settings",
-        )
+        self._emit_stats_updated()
         return {"ok": True, "item": item_snapshot}
 
     def rename_speaker(
@@ -1197,13 +1312,11 @@ class TranscriberService:
 
             # If single speaker was reset back to default label ("Человек 1"), strip redundant prefix
             is_single_default = len(speakers) == 1 and not has_custom_speaker_names(speakers)
-            label_re = re.compile(rf"(?m)^{re.escape(old_name)}:\s*")
+            label_re = re.compile(rf"(?m)^{re.escape(old_name)}:(\s*)")
             if is_single_default and label_re.search(current_text):
                 item["text"] = label_re.sub("", current_text)
             elif label_re.search(current_text):
-                item["text"] = re.compile(
-                    rf"(?m)^{re.escape(old_name)}:(?=\s|$)"
-                ).sub(lambda _m: f"{cleaned}:", current_text)
+                item["text"] = label_re.sub(lambda m: f"{cleaned}:{m.group(1)}", current_text)
             elif len(speakers) == 1 and current_text.strip() and not is_single_default:
                 item["text"] = f"{cleaned}: {current_text.strip()}"
             elif item.get("segments"):
@@ -1216,11 +1329,7 @@ class TranscriberService:
             self._sync_saved_file(item)
             item_snapshot = copy.deepcopy(item)
 
-        self._api._emit(
-            "stats_updated",
-            {"stats": self.compute_history_stats()},
-            target="settings",
-        )
+        self._emit_stats_updated()
         return {
             "ok": True,
             "item": item_snapshot,
@@ -1237,12 +1346,31 @@ class TranscriberService:
                 delete_history_item_segments(item_id)
                 save_history(self._history)
         if changed:
-            self._api._emit(
-                "stats_updated",
-                {"stats": self.compute_history_stats()},
-                target="settings",
-            )
+            self._emit_stats_updated()
         return {"ok": True, "history": self.compact_history_list()}
+
+    def clear_history(self) -> dict[str, Any]:
+        if self._recorder.get_status().get("recording"):
+            return {"ok": False, "error": "Сначала останови текущую запись"}
+        with self._lock:
+            if (
+                self._transcribing
+                or self._stopping_rec
+                or self._dictation_active
+                or self._dictation_transcribing
+            ):
+                return {"ok": False, "error": "Дождись окончания текущей расшифровки"}
+            removed = len(self._history)
+            item_ids = [str(i.get("id") or "") for i in self._history if isinstance(i, dict)]
+            self._history = []
+            for item_id in item_ids:
+                if item_id:
+                    delete_history_item_segments(item_id)
+            if removed > 0:
+                save_history(self._history)
+        if removed > 0:
+            self._emit_stats_updated()
+        return {"ok": True, "removed": removed, "history": []}
 
     def save_to_default_folder(
         self,

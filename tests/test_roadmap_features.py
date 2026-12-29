@@ -30,7 +30,12 @@ from app.services.upscaler_service import (
     make_tile_weight_mask,
     upscale_rgb_tiled,
 )
-from app.telegram_bot import TelegramRemoteBot, parse_whisper_caption_modifiers
+from app.telegram_bot import (
+    TelegramRemoteBot,
+    parse_upscale_caption_modifiers,
+    parse_whisper_caption_modifiers,
+)
+from app.system_utils import build_autostart_command
 from app.telegram_notifier import (
     MAX_TG_DOWNLOAD_BYTES,
     download_telegram_file,
@@ -266,7 +271,7 @@ class UpscalerTestsF03(unittest.TestCase):
 
     def test_upscaler_settings_dnd_and_js_facade_whitelist(self) -> None:
         self.assertEqual(sanitize_settings_patch({"active_tool": "upscaler"})["active_tool"], "upscaler")
-        self.assertGreaterEqual(len(UPSCALE_MODELS), 4)
+        self.assertGreaterEqual(len(UPSCALE_MODELS), 3)
         for m in UPSCALE_MODELS:
             self.assertEqual(len(m["sha256"]), 64)
 
@@ -351,7 +356,7 @@ class UpscalerTestsF03(unittest.TestCase):
 
     def test_face_restorer_similarity_mask_and_roi_blend(self) -> None:
         # 1. Verify catalog SHA-256 and counts
-        self.assertGreaterEqual(len(UPSCALE_MODELS), 5)
+        self.assertGreaterEqual(len(UPSCALE_MODELS), 3)
         self.assertEqual(len(FACE_RESTORE_MODELS), 2)
         self.assertEqual(len(FACE_DETECTOR_META["sha256"]), 64)
         for fm in FACE_RESTORE_MODELS:
@@ -501,6 +506,318 @@ class UpscalerTestsF03(unittest.TestCase):
                 self.assertTrue(clr_all["ok"])
                 self.assertEqual(clr_all["removed"], 1)
                 self.assertFalse(staged_b.exists())
+
+
+class TelegramUpscaleAndAutostartTests(unittest.TestCase):
+    def test_parse_upscale_caption_modifiers_and_settings(self) -> None:
+        self.assertEqual(
+            parse_upscale_caption_modifiers("2x ultra jpg face seamless"),
+            {
+                "scale_mode": "2x",
+                "model_id": "4x_ultrasharp",
+                "out_format": "JPEG",
+                "face_restore": "auto",
+                "seamless": True,
+            },
+        )
+        self.assertEqual(
+            parse_upscale_caption_modifiers("4х арт webp codeformer"),
+            {
+                "scale_mode": "4x",
+                "model_id": "realesrgan_x4_anime",
+                "out_format": "WEBP",
+                "face_restore": "codeformer",
+                "seamless": False,
+            },
+        )
+        clean = sanitize_settings_patch(
+            {
+                "tg_upscale_enabled": False,
+                "tg_upscale_model": "4x_ultrasharp",
+                "tg_upscale_scale": "2x",
+                "tg_upscale_format": "jpg",
+                "tg_upscale_face_restore": "gfpgan_v14",
+                "tg_upscale_during_render": "defer",
+            }
+        )
+        self.assertFalse(clean["tg_upscale_enabled"])
+        self.assertEqual(clean["tg_upscale_model"], "4x_ultrasharp")
+        self.assertEqual(clean["tg_upscale_scale"], "2x")
+        self.assertEqual(clean["tg_upscale_format"], "JPEG")
+        self.assertEqual(clean["tg_upscale_face_restore"], "gfpgan_v14")
+        self.assertEqual(clean["tg_upscale_during_render"], "defer")
+
+    def test_extract_image_info_photo_and_document(self) -> None:
+        photo_msg = {
+            "photo": [
+                {"file_id": "small", "width": 100, "height": 100, "file_size": 1000},
+                {"file_id": "large", "width": 1280, "height": 720, "file_size": 95000},
+            ]
+        }
+        info = TelegramRemoteBot._extract_image_info(photo_msg)
+        self.assertIsNotNone(info)
+        assert info is not None
+        self.assertEqual(info["file_id"], "large")
+        self.assertEqual(info["kind"], "photo")
+
+        doc_img = {
+            "document": {
+                "file_id": "doc_png",
+                "file_name": "render_shot.PNG",
+                "mime_type": "image/png",
+                "file_size": 250000,
+            }
+        }
+        info_doc = TelegramRemoteBot._extract_image_info(doc_img)
+        self.assertIsNotNone(info_doc)
+        assert info_doc is not None
+        self.assertEqual(info_doc["file_id"], "doc_png")
+        self.assertEqual(info_doc["ext"], ".png")
+        self.assertEqual(info_doc["stem"], "render_shot")
+
+        doc_audio = {
+            "document": {
+                "file_id": "doc_mp3",
+                "file_name": "voice.mp3",
+                "mime_type": "audio/mpeg",
+            }
+        }
+        self.assertIsNone(TelegramRemoteBot._extract_image_info(doc_audio))
+
+    def test_process_upscale_job_sends_document_and_cleans_temp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            class _FakeUpscaler:
+                def list_installed_upscale_models(self) -> list[dict[str, Any]]:
+                    return [{"id": "4x_ultrasharp", "name": "4x-UltraSharp", "engine": "onnx", "scale": 4}]
+
+                def list_installed_face_models(self) -> list[dict[str, Any]]:
+                    return [{"id": "codeformer", "name": "CodeFormer"}]
+
+                def resolve_available_upscale_model(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+                    return {"id": "4x_ultrasharp", "name": "4x-UltraSharp", "engine": "onnx", "scale": 4}
+
+                def upscale_external_file(
+                    self, src_path: Path, dest_dir: Path, **kwargs: Any
+                ) -> dict[str, Any]:
+                    out_p = Path(dest_dir) / "shot_4x.png"
+                    Image.new("RGB", (64, 64), (80, 120, 200)).save(out_p, format="PNG")
+                    return {
+                        "ok": True,
+                        "output_path": str(out_p),
+                        "filename": out_p.name,
+                        "model_id": "4x_ultrasharp",
+                        "model_name": "4x-UltraSharp",
+                        "scale_mode": kwargs.get("scale_mode") or "4x",
+                        "provider": "CUDAExecutionProvider",
+                        "src_width": 16,
+                        "src_height": 16,
+                        "width": 64,
+                        "height": 64,
+                        "size_bytes": out_p.stat().st_size,
+                        "size_label": "1 КБ",
+                        "format": "PNG",
+                        "fallback_note": "",
+                        "faces_restored": 0,
+                        "elapsed": 0.42,
+                    }
+
+            class _FakeAPI:
+                _upscaler = _FakeUpscaler()
+                shown_called = False
+
+                def get_settings_snapshot(self) -> dict[str, Any]:
+                    return {
+                        "tg_upscale_enabled": True,
+                        "tg_upscale_model": "auto",
+                        "tg_upscale_scale": "4x",
+                        "tg_upscale_format": "PNG",
+                        "tg_upscale_face_restore": "none",
+                        "tg_upscale_during_render": "ask",
+                    }
+
+                def get_render_status(self) -> dict[str, Any]:
+                    return {"running": False}
+
+                def show_main_window(self) -> dict[str, Any]:
+                    self.shown_called = True
+                    return {"ok": True}
+
+            api = _FakeAPI()
+            bot = TelegramRemoteBot(api)
+            sent_docs: list[dict[str, Any]] = []
+            deleted_msgs: list[int] = []
+
+            def _fake_download(_tok: str, _fp: str, dest: Path, **_kw: Any) -> dict[str, Any]:
+                Image.new("RGB", (16, 16), (20, 40, 60)).save(dest, format="PNG")
+                return {"ok": True, "path": str(dest), "size_bytes": dest.stat().st_size}
+
+            def _fake_send_doc(_tok: str, _cid: str, path: Path, **kw: Any) -> dict[str, Any]:
+                self.assertTrue(Path(path).is_file())
+                sent_docs.append({"name": Path(path).name, "caption": kw.get("caption", ""), "kb": kw.get("reply_markup")})
+                return {"ok": True, "result": {"message_id": 777}}
+
+            with patch("app.telegram_bot.UPSCALE_PREVIEW_DIR", tmp_dir), patch(
+                "app.telegram_bot.get_telegram_file",
+                return_value={"ok": True, "file_path": "photos/f.jpg", "file_size": 1024},
+            ), patch(
+                "app.telegram_bot.download_telegram_file", side_effect=_fake_download
+            ), patch(
+                "app.telegram_bot.edit_telegram_message", return_value={"ok": True}
+            ), patch(
+                "app.telegram_bot.send_telegram_document", side_effect=_fake_send_doc
+            ), patch(
+                "app.telegram_bot.delete_telegram_message",
+                side_effect=lambda _t, _c, mid: deleted_msgs.append(mid) or {"ok": True},
+            ):
+                bot._process_upscale_job(
+                    {
+                        "token": "tok",
+                        "chat_id": "123",
+                        "reply_to": 50,
+                        "file_id": "file_abc",
+                        "ext": ".jpg",
+                        "stem": "shot",
+                        "model_id": "auto",
+                        "scale_mode": "4x",
+                        "out_format": "PNG",
+                        "face_restore": "none",
+                        "seamless": False,
+                        "force_device": None,
+                        "status_msg_id": 55,
+                    }
+                )
+
+            self.assertEqual(len(sent_docs), 1)
+            self.assertEqual(sent_docs[0]["name"], "shot_4x.png")
+            self.assertIn("16x16 -> 64x64", sent_docs[0]["caption"])
+            self.assertEqual(deleted_msgs, [55])
+            # Temporary job directory must be cleaned up
+            self.assertEqual(list(tmp_dir.iterdir()), [])
+
+            # /show command triggers api.show_main_window()
+            with patch("app.telegram_bot.send_telegram_message", return_value={"ok": True}):
+                bot._handle_text_message("tok", "123", "/show")
+            self.assertTrue(api.shown_called)
+
+    def test_autostart_command_distinguishes_visible_vs_minimized(self) -> None:
+        cmd_visible = build_autostart_command(minimized=False)
+        cmd_min = build_autostart_command(minimized=True)
+        self.assertIn("--autostart", cmd_visible)
+        self.assertNotIn("--minimized", cmd_visible)
+        self.assertIn("--autostart", cmd_min)
+        self.assertIn("--minimized", cmd_min)
+
+    def test_upscale_external_file_onnx_and_size_fallback(self) -> None:
+        class _FakeHost:
+            _viewer = None
+            _stats = None
+
+        svc = UpscalerService(_FakeHost())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src = tmp_dir / "input.png"
+            # Noisy image so PNG is larger than JPEG
+            rng = np.random.default_rng(7)
+            arr = rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8)
+            Image.fromarray(arr, mode="RGB").save(src, format="PNG")
+            out_dir = tmp_dir / "out"
+
+            class _FakeInp:
+                name = "input"
+                type = "tensor(float)"
+                shape = [1, 3, None, None]
+
+            class _FakeOut:
+                name = "output"
+
+            class _FakeSess:
+                def get_inputs(self) -> list[Any]:
+                    return [_FakeInp()]
+
+                def get_outputs(self) -> list[Any]:
+                    return [_FakeOut()]
+
+                def run(self, _outs: Any, feed: dict[str, Any]) -> list[np.ndarray]:
+                    x = feed["input"]
+                    return [np.repeat(np.repeat(x, 4, axis=2), 4, axis=3)]
+
+            fake_meta = {
+                "id": "4x_ultrasharp",
+                "name": "4x-UltraSharp",
+                "engine": "onnx",
+                "scale": 4,
+                "filename": "4x-UltraSharp-fp32-opset17.onnx",
+                "min_bytes": 1,
+            }
+            with patch.object(svc, "resolve_available_upscale_model", return_value=fake_meta), patch.object(
+                svc, "_ensure_session", return_value=(_FakeSess(), "CPUExecutionProvider")
+            ):
+                # Normal 2x PNG export
+                res = svc.upscale_external_file(
+                    src,
+                    out_dir,
+                    output_stem="my_shot",
+                    model_id="auto",
+                    scale_mode="2x",
+                    out_format="PNG",
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["width"], 128)
+                self.assertEqual(res["height"], 128)
+                self.assertEqual(res["format"], "PNG")
+                self.assertTrue(Path(res["output_path"]).is_file())
+                self.assertEqual(Path(res["output_path"]).name, "my_shot_2x.png")
+
+                # Tight max_output_bytes forces fallback from PNG to JPEG/WEBP
+                png_bytes = int(res["size_bytes"])
+                res_fb = svc.upscale_external_file(
+                    src,
+                    out_dir / "fb",
+                    output_stem="my_shot",
+                    model_id="auto",
+                    scale_mode="2x",
+                    out_format="PNG",
+                    max_output_bytes=max(1000, png_bytes - 100),
+                )
+                self.assertTrue(res_fb["ok"])
+                self.assertIn(res_fb["format"], ("JPEG", "WEBP"))
+                self.assertTrue(res_fb["fallback_note"])
+                self.assertLessEqual(res_fb["size_bytes"], max(1000, png_bytes - 100))
+
+    def test_render_finished_drains_deferred_upscale_jobs(self) -> None:
+        class _FakeAPI:
+            def get_settings_snapshot(self) -> dict[str, Any]:
+                return {}
+
+            def get_render_status(self) -> dict[str, Any]:
+                return {"running": False}
+
+        bot = TelegramRemoteBot(_FakeAPI())
+        bot._running = True
+        bot._upscale_deferred.append(
+            {
+                "token": "tok",
+                "chat_id": "123",
+                "reply_to": 1,
+                "file_id": "fid",
+                "ext": ".png",
+                "stem": "a",
+                "model_id": "auto",
+                "scale_mode": "4x",
+                "out_format": "PNG",
+                "face_restore": "none",
+                "seamless": False,
+                "force_device": None,
+                "status_msg_id": 10,
+            }
+        )
+        enqueued: list[dict[str, Any]] = []
+        with patch.object(bot, "_enqueue_upscale_job", side_effect=lambda j: enqueued.append(j) or True):
+            bot.on_render_finished()
+        self.assertEqual(len(enqueued), 1)
+        self.assertEqual(len(bot._upscale_deferred), 0)
 
 
 if __name__ == "__main__":

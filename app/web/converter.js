@@ -499,6 +499,8 @@
     const badge = $("conv-img-count-badge");
     if (!list || !badge) return;
     badge.textContent = String(cState.imageQueue.length);
+    const clearImgMain = $("btn-conv-clear-images-main");
+    if (clearImgMain) clearImgMain.disabled = cState.batchRunning || cState.imageQueue.length === 0;
 
     if (cState.selectedImgIdx >= cState.imageQueue.length) {
       cState.selectedImgIdx = cState.imageQueue.length - 1;
@@ -550,7 +552,8 @@
         if (e.target.closest(".btn-file-remove")) return;
         cState.selectedImgIdx = idx;
         cState.imgPreviewMode = item.status === "done" && item.out_preview_url ? "out" : "orig";
-        renderImageQueue();
+        Array.from(list.children).forEach((el, i) => el.classList.toggle("selected", i === idx));
+        renderSelectedImagePreview();
       });
       row.querySelector(".btn-file-remove").addEventListener("click", (e) => {
         e.stopPropagation();
@@ -654,6 +657,8 @@
     cancelBtn?.classList.toggle("hidden", !cState.batchRunning);
     statusEl?.classList.toggle("shimmer-active", cState.batchRunning);
     $("btn-conv-img-open-dir")?.classList.toggle("hidden", cState.batchRunning || !cState.lastBatchOutDir);
+    const clearImgMain = $("btn-conv-clear-images-main");
+    if (clearImgMain) clearImgMain.disabled = cState.batchRunning || cState.imageQueue.length === 0;
     updateConverterActivityDot();
   }
 
@@ -692,17 +697,27 @@
     };
 
     const files = cState.imageQueue.map((i) => i.path);
-    const res = await window.pywebview.api.converter_start_image_batch(files, options);
-    if (!res?.ok) {
-      MT.showToast(res?.error || "Не удалось запустить конвертацию", "error");
-      return;
-    }
-
     cState.batchRunning = true;
     $("conv-img-progress-fill").style.width = "0%";
     $("conv-img-status-text").textContent = "Запуск пакетной обработки...";
     $("conv-img-counter").textContent = `0 / ${files.length}`;
     updateBatchDockUI();
+
+    try {
+      const res = await window.pywebview.api.converter_start_image_batch(files, options);
+      if (!res?.ok) {
+        cState.batchRunning = false;
+        $("conv-img-status-text").textContent = "Готов к конвертации";
+        updateBatchDockUI();
+        MT.showToast(res?.error || "Не удалось запустить конвертацию", "error");
+        return;
+      }
+    } catch (err) {
+      cState.batchRunning = false;
+      $("conv-img-status-text").textContent = "Готов к конвертации";
+      updateBatchDockUI();
+      MT.showToast(`Ошибка запуска конвертации: ${err?.message || err}`, "error");
+    }
   }
 
   // ------------------------------------------------------------------
@@ -782,6 +797,7 @@
     if (!player || !poster || !empty) return;
 
     const src = cState.videoSource;
+    player.onerror = null;
     player.pause();
     player.removeAttribute("src");
     player.load();
@@ -847,6 +863,11 @@
     const box = $("conv-video-source-box");
     if (!box) return;
     const src = cState.videoSource;
+    const clearVidBtn = $("btn-conv-clear-video");
+    if (clearVidBtn) {
+      clearVidBtn.classList.toggle("hidden", !src);
+      clearVidBtn.disabled = cState.videoRunning;
+    }
     if (!src) {
       box.innerHTML = `
         <div class="conv-empty-drop">
@@ -922,6 +943,8 @@
     $("btn-conv-vid-start").disabled = cState.videoRunning;
     $("btn-conv-vid-cancel")?.classList.toggle("hidden", !cState.videoRunning);
     $("conv-vid-status-text")?.classList.toggle("shimmer-active", cState.videoRunning);
+    const clearVidBtn = $("btn-conv-clear-video");
+    if (clearVidBtn) clearVidBtn.disabled = cState.videoRunning;
     updateConverterActivityDot();
   }
 
@@ -967,18 +990,30 @@
     };
 
     $("conv-video-result-banner")?.classList.add("hidden");
-    const res = await window.pywebview.api.converter_start_video_job(opts);
-    if (!res?.ok) {
-      MT.showToast(res?.error || "Не удалось запустить задачу", "error");
-      return;
-    }
-
     cState.videoRunning = true;
     $("conv-vid-progress-fill").style.width = "0%";
     $("conv-vid-status-text").textContent = "Запуск кодирования...";
     $("conv-vid-counter").textContent = "0%";
     startVideoTimer();
     updateVideoDockUI();
+
+    try {
+      const res = await window.pywebview.api.converter_start_video_job(opts);
+      if (!res?.ok) {
+        cState.videoRunning = false;
+        stopVideoTimer();
+        $("conv-vid-status-text").textContent = "Готов к кодированию";
+        updateVideoDockUI();
+        MT.showToast(res?.error || "Не удалось запустить задачу", "error");
+        return;
+      }
+    } catch (err) {
+      cState.videoRunning = false;
+      stopVideoTimer();
+      $("conv-vid-status-text").textContent = "Готов к кодированию";
+      updateVideoDockUI();
+      MT.showToast(`Ошибка запуска задачи: ${err?.message || err}`, "error");
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1065,6 +1100,8 @@
     const badge = $("conv-aud-count-badge");
     if (!list || !badge) return;
     badge.textContent = String(cState.audioQueue.length);
+    const clearAudMain = $("btn-conv-clear-audio-main");
+    if (clearAudMain) clearAudMain.disabled = cState.audioRunning || cState.audioQueue.length === 0;
 
     if (cState.selectedAudIdx >= cState.audioQueue.length) {
       cState.selectedAudIdx = cState.audioQueue.length - 1;
@@ -1117,7 +1154,8 @@
         if (e.target.closest(".btn-file-remove")) return;
         cState.selectedAudIdx = idx;
         cState.audPreviewMode = item.status === "done" && item.out_media_url ? "out" : "orig";
-        renderAudioQueue();
+        Array.from(list.children).forEach((el, i) => el.classList.toggle("selected", i === idx));
+        renderSelectedAudioPreview();
       });
       row.querySelector(".btn-file-remove").addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1165,6 +1203,8 @@
     cancelBtn?.classList.toggle("hidden", !cState.audioRunning);
     statusEl?.classList.toggle("shimmer-active", cState.audioRunning);
     $("btn-conv-aud-open-dir")?.classList.toggle("hidden", cState.audioRunning || !cState.lastAudioOutDir);
+    const clearAudMain = $("btn-conv-clear-audio-main");
+    if (clearAudMain) clearAudMain.disabled = cState.audioRunning || cState.audioQueue.length === 0;
     updateConverterActivityDot();
   }
 
@@ -1201,17 +1241,27 @@
     };
 
     const files = cState.audioQueue.map((i) => i.path);
-    const res = await window.pywebview.api.converter_start_audio_batch(files, options);
-    if (!res?.ok) {
-      MT.showToast(res?.error || "Не удалось запустить конвертацию аудио", "error");
-      return;
-    }
-
     cState.audioRunning = true;
     $("conv-aud-progress-fill").style.width = "0%";
     $("conv-aud-status-text").textContent = "Запуск конвертации аудио...";
     $("conv-aud-counter").textContent = `0 / ${files.length}`;
     updateAudioDockUI();
+
+    try {
+      const res = await window.pywebview.api.converter_start_audio_batch(files, options);
+      if (!res?.ok) {
+        cState.audioRunning = false;
+        $("conv-aud-status-text").textContent = "Готов к конвертации";
+        updateAudioDockUI();
+        MT.showToast(res?.error || "Не удалось запустить конвертацию аудио", "error");
+        return;
+      }
+    } catch (err) {
+      cState.audioRunning = false;
+      $("conv-aud-status-text").textContent = "Готов к конвертации";
+      updateAudioDockUI();
+      MT.showToast(`Ошибка запуска конвертации аудио: ${err?.message || err}`, "error");
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1224,15 +1274,38 @@
 
     // Pickers
     const pickImages = async () => {
+      if (cState.batchRunning) {
+        MT.showToast("Дождись окончания пакетной обработки");
+        return;
+      }
       const res = await window.pywebview.api.converter_pick_images();
       if (res?.ok && res.items) appendImagesToQueue(res.items);
       else if (res && !res.cancelled && res.error) MT.showToast(res.error, "error");
     };
     const clearImages = () => {
-      if (cState.batchRunning) return;
+      if (cState.batchRunning || !cState.imageQueue.length) return;
       cState.imageQueue = [];
       cState.selectedImgIdx = -1;
+      cState.lastBatchOutDir = "";
+      if ($("conv-img-progress-fill")) $("conv-img-progress-fill").style.width = "0%";
+      if ($("conv-img-counter")) $("conv-img-counter").textContent = "";
+      if ($("conv-img-status-text")) $("conv-img-status-text").textContent = "Готов к пакетной обработке";
       renderImageQueue();
+      updateBatchDockUI();
+      MT.showToast("Очередь изображений очищена");
+    };
+    const clearVideo = () => {
+      if (cState.videoRunning || !cState.videoSource) return;
+      cState.videoSource = null;
+      cState.lastVideoResult = null;
+      $("conv-video-result-banner")?.classList.add("hidden");
+      if ($("conv-vid-progress-fill")) $("conv-vid-progress-fill").style.width = "0%";
+      if ($("conv-vid-status-text")) $("conv-vid-status-text").textContent = "Готов к кодированию";
+      if ($("conv-vid-timer")) $("conv-vid-timer").textContent = "";
+      renderVideoSourceCard();
+      syncVideoPresetOptions();
+      updateVideoDockUI();
+      MT.showToast("Источник видео очищен");
     };
     const pickSeq = async () => {
       const res = await window.pywebview.api.converter_pick_sequence_folder();
@@ -1245,15 +1318,25 @@
       else if (res && !res.cancelled && res.error) MT.showToast(res.error, "error");
     };
     const pickAudio = async () => {
+      if (cState.audioRunning) {
+        MT.showToast("Дождись окончания конвертации аудио");
+        return;
+      }
       const res = await window.pywebview.api.converter_pick_audio_files();
       if (res?.ok && res.items) appendAudioToQueue(res.items);
       else if (res && !res.cancelled && res.error) MT.showToast(res.error, "error");
     };
     const clearAudio = () => {
-      if (cState.audioRunning) return;
+      if (cState.audioRunning || !cState.audioQueue.length) return;
       cState.audioQueue = [];
       cState.selectedAudIdx = -1;
+      cState.lastAudioOutDir = "";
+      if ($("conv-aud-progress-fill")) $("conv-aud-progress-fill").style.width = "0%";
+      if ($("conv-aud-counter")) $("conv-aud-counter").textContent = "";
+      if ($("conv-aud-status-text")) $("conv-aud-status-text").textContent = "Готов к пакетной конвертации аудио";
       renderAudioQueue();
+      updateAudioDockUI();
+      MT.showToast("Очередь аудио очищена");
     };
 
     // Sidebar primary/secondary action buttons
@@ -1416,19 +1499,28 @@
     // Video / Sequences controls
     $("btn-conv-vid-pick-seq")?.addEventListener("click", pickSeq);
     $("btn-conv-vid-pick-file")?.addEventListener("click", pickVid);
+    $("btn-conv-clear-video")?.addEventListener("click", clearVideo);
     $("btn-conv-vid-flipbook")?.addEventListener("click", () => {
       if (cState.videoSource?.path && MT.openInViewerFlipbook) {
         MT.openInViewerFlipbook(cState.videoSource.path);
       }
     });
 
+    let _seqScrubRaf = 0;
+    let _seqScrubIdx = 0;
     $("range-conv-seq-scrub")?.addEventListener("input", (e) => {
       const frames = cState.videoSource?.preview_frames || [];
-      const idx = Math.max(0, Math.min(frames.length - 1, Number(e.target.value) || 0));
-      const f = frames[idx];
-      if (f && $("conv-vid-preview-poster")) {
-        $("conv-vid-preview-poster").src = f.url;
-        if ($("conv-seq-scrub-label")) $("conv-seq-scrub-label").textContent = `Кадр ${f.frame}`;
+      _seqScrubIdx = Math.max(0, Math.min(frames.length - 1, Number(e.target.value) || 0));
+      if (!_seqScrubRaf) {
+        _seqScrubRaf = requestAnimationFrame(() => {
+          _seqScrubRaf = 0;
+          const curFrames = cState.videoSource?.preview_frames || [];
+          const f = curFrames[_seqScrubIdx];
+          if (f && $("conv-vid-preview-poster")) {
+            $("conv-vid-preview-poster").src = f.url;
+            if ($("conv-seq-scrub-label")) $("conv-seq-scrub-label").textContent = `Кадр ${f.frame}`;
+          }
+        });
       }
     });
 
@@ -1551,13 +1643,17 @@
 
       if (payload.file_index != null && cState.imageQueue[payload.file_index]) {
         const item = cState.imageQueue[payload.file_index];
+        const prevStatus = item.status;
+        const prevOutPath = item.out_path;
         item.status = payload.file_status || item.status;
         if (payload.output_path) item.out_path = payload.output_path;
         const outPrev = payload.out_preview_url || payload.output_preview_url;
         if (outPrev) item.out_preview_url = outPrev;
         if (payload.size_label) item.out_size_label = payload.size_label;
         if (payload.error) item.error = payload.error;
-        renderImageQueue();
+        if (item.status !== prevStatus || item.out_path !== prevOutPath) {
+          renderImageQueue();
+        }
       }
       return;
     }
@@ -1565,10 +1661,23 @@
     if (eventName === "converter_batch_done" && payload) {
       cState.batchRunning = false;
       if (payload.output_dir) cState.lastBatchOutDir = payload.output_dir;
+      if (Array.isArray(payload.results)) {
+        for (const r of payload.results) {
+          if (!r?.src) continue;
+          const low = String(r.src).toLowerCase();
+          const item = cState.imageQueue.find((it) => String(it.path || "").toLowerCase() === low);
+          if (!item) continue;
+          item.status = r.status || item.status;
+          if (r.out) item.out_path = r.out;
+          if (r.preview_url) item.out_preview_url = r.preview_url;
+          if (r.size_label) item.out_size_label = r.size_label;
+          if (r.error) item.error = r.error;
+        }
+      }
+      cState.imageQueue.forEach((item) => {
+        if (item.status === "processing") item.status = "";
+      });
       if (payload.cancelled) {
-        cState.imageQueue.forEach((item) => {
-          if (item.status === "processing") item.status = "";
-        });
         $("conv-img-status-text").textContent = `Отменено (обработано: ${payload.completed || 0})`;
         MT.showToast("Пакетная обработка отменена");
       } else if (payload.failed > 0 && payload.completed === 0) {
@@ -1636,13 +1745,24 @@
 
       if (payload.file_index != null && cState.audioQueue[payload.file_index]) {
         const item = cState.audioQueue[payload.file_index];
+        const prevStatus = item.status;
+        const prevOutPath = item.out_path;
+        const prevOutMedia = item.out_media_url;
+        const prevErr = item.error;
         item.status = payload.file_status || item.status;
         if (payload.output_path) item.out_path = payload.output_path;
         const outMedia = payload.out_media_url || payload.output_media_url;
         if (outMedia) item.out_media_url = outMedia;
         if (payload.size_label) item.out_size_label = payload.size_label;
         if (payload.error) item.error = payload.error;
-        renderAudioQueue();
+        if (
+          item.status !== prevStatus ||
+          item.out_path !== prevOutPath ||
+          item.out_media_url !== prevOutMedia ||
+          item.error !== prevErr
+        ) {
+          renderAudioQueue();
+        }
       }
       return;
     }
@@ -1650,10 +1770,23 @@
     if (eventName === "converter_audio_done" && payload) {
       cState.audioRunning = false;
       if (payload.output_dir) cState.lastAudioOutDir = payload.output_dir;
+      if (Array.isArray(payload.results)) {
+        for (const r of payload.results) {
+          if (!r?.src) continue;
+          const low = String(r.src).toLowerCase();
+          const item = cState.audioQueue.find((it) => String(it.path || "").toLowerCase() === low);
+          if (!item) continue;
+          item.status = r.status || item.status;
+          if (r.out) item.out_path = r.out;
+          if (r.media_url) item.out_media_url = r.media_url;
+          if (r.size_label) item.out_size_label = r.size_label;
+          if (r.error) item.error = r.error;
+        }
+      }
+      cState.audioQueue.forEach((item) => {
+        if (item.status === "processing") item.status = "";
+      });
       if (payload.cancelled) {
-        cState.audioQueue.forEach((item) => {
-          if (item.status === "processing") item.status = "";
-        });
         $("conv-aud-status-text").textContent = `Отменено (обработано: ${payload.completed || 0})`;
         MT.showToast("Конвертация аудио отменена");
       } else if (payload.failed > 0 && payload.completed === 0) {
@@ -1676,17 +1809,27 @@
     if (eventName === "converter_files_dropped" && payload) {
       const paths = payload.paths || [];
       if (!paths.length) return;
-      if (payload.kind === "images") {
-        setConverterMode("images");
-        const res = await window.pywebview.api.converter_inspect_images(paths);
-        if (res?.ok && res.items) appendImagesToQueue(res.items);
-      } else if (payload.kind === "folder" || payload.kind === "video") {
-        setConverterMode("video");
-        await loadVideoSource(paths[0]);
-      } else if (payload.kind === "audio") {
-        setConverterMode("audio");
-        const res = await window.pywebview.api.converter_inspect_audio_files(paths);
-        if (res?.ok && res.items) appendAudioToQueue(res.items);
+      if (cState.batchRunning || cState.videoRunning || cState.audioRunning) {
+        MT.showToast("Конвертер сейчас занят. Дождись окончания текущей задачи.", "error");
+        return;
+      }
+      try {
+        if (payload.kind === "images") {
+          setConverterMode("images");
+          const res = await window.pywebview.api.converter_inspect_images(paths);
+          if (res?.ok && res.items) appendImagesToQueue(res.items);
+          else if (res?.error) MT.showToast(res.error, "error");
+        } else if (payload.kind === "folder" || payload.kind === "video") {
+          setConverterMode("video");
+          await loadVideoSource(paths[0]);
+        } else if (payload.kind === "audio") {
+          setConverterMode("audio");
+          const res = await window.pywebview.api.converter_inspect_audio_files(paths);
+          if (res?.ok && res.items) appendAudioToQueue(res.items);
+          else if (res?.error) MT.showToast(res.error, "error");
+        }
+      } catch (err) {
+        MT.showToast(`Ошибка чтения файлов: ${err?.message || err}`, "error");
       }
     }
   }

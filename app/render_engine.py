@@ -85,21 +85,54 @@ def inspect_blend_file(blender_path: str, blend_path: str, timeout: int = 90) ->
             "--",
             str(out_json),
         ]
+        job_handle = create_kill_on_close_job()
+        proc: subprocess.Popen[str] | None = None
+        stdout_text = ""
+        stderr_text = ""
+        returncode = -1
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=timeout,
                 env=_blender_env(),
                 creationflags=no_window_flags(),
             )
+            assign_proc_to_job(job_handle, proc)
+            stdout_text, stderr_text = proc.communicate(timeout=timeout)
+            returncode = proc.returncode
         except subprocess.TimeoutExpired:
+            if proc is not None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.communicate(timeout=3)
+                except Exception:
+                    pass
             return {"ok": False, "error": f"Blender слишком долго открывал проект (таймаут {timeout} сек)."}
         except Exception as exc:
+            if proc is not None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
             return {"ok": False, "error": f"Ошибка запуска Blender: {exc}"}
+        finally:
+            if job_handle:
+                try:
+                    import ctypes as _ct
+
+                    _k32 = _ct.WinDLL("kernel32", use_last_error=True)
+                    _k32.CloseHandle.argtypes = [_ct.c_void_p]
+                    _k32.CloseHandle.restype = _ct.c_bool
+                    _k32.CloseHandle(_ct.c_void_p(job_handle))
+                except Exception:
+                    pass
 
         if out_json.is_file():
             try:
@@ -110,7 +143,7 @@ def inspect_blend_file(blender_path: str, blend_path: str, timeout: int = 90) ->
                 return {"ok": False, "error": f"Ошибка чтения данных проекта: {exc}"}
 
         combined_output = "\n".join(
-            part for part in (proc.stderr or "", proc.stdout or "") if part
+            part for part in (stderr_text or "", stdout_text or "") if part
         )
         raw_lines = [
             ln.strip()
@@ -118,7 +151,7 @@ def inspect_blend_file(blender_path: str, blend_path: str, timeout: int = 90) ->
             if ln.strip() and not ln.strip().startswith("TBBmalloc:")
         ]
         err_tail = raw_lines[-8:]
-        err_msg = "\n".join(err_tail) if err_tail else f"Код возврата Blender: {proc.returncode}"
+        err_msg = "\n".join(err_tail) if err_tail else f"Код возврата Blender: {returncode}"
         return {
             "ok": False,
             "error": f"Не удалось прочитать .blend ({exe.parent.name}).\n{err_msg}",
@@ -224,13 +257,15 @@ class RenderQueueRunner:
             except Exception:
                 pass
 
-        self._thread = threading.Thread(
+        worker_thread = threading.Thread(
             target=self._run_worker,
             args=(blender_path, blend_path, scenes, render_settings, on_scene_done, on_queue_done),
             daemon=True,
             name="MultiTool-RenderWorker",
         )
-        self._thread.start()
+        with self._lock:
+            self._thread = worker_thread
+        worker_thread.start()
         return {"ok": True}
 
     def toggle_pause(self) -> dict[str, Any]:
@@ -340,6 +375,8 @@ class RenderQueueRunner:
         completed_scenes: list[dict[str, Any]] = []
         failed_scenes: list[dict[str, Any]] = []
         stopped = False
+        partial_stopped_frames = 0
+        partial_stopped_elapsed = 0.0
 
         run_tmp = Path(tempfile.mkdtemp(prefix="rq_run_", dir=str(DATA_DIR)))
         pause_flag = run_tmp / "pause.flag"
@@ -545,8 +582,25 @@ class RenderQueueRunner:
                                     fmt = str(ev.get("file_format") or "")
                                     mtype = str(ev.get("media_type") or "")
                                     is_vid = fmt in _VIDEO_FILE_FORMATS or mtype == "VIDEO"
+                                    cleared_pause = False
                                     with self._lock:
                                         self._current_is_video = is_vid
+                                        if is_vid and (self._pause_requested or self._paused):
+                                            self._pause_requested = False
+                                            self._paused = False
+                                            self._status["pause_requested"] = False
+                                            self._status["paused"] = False
+                                            cleared_pause = True
+                                    if cleared_pause:
+                                        try:
+                                            if pause_flag.exists():
+                                                pause_flag.unlink()
+                                        except Exception:
+                                            pass
+                                        self._on_event(
+                                            "render_pause_changed",
+                                            {"paused": False, "pause_requested": False},
+                                        )
                                 elif etype == "frame_start":
                                     with self._lock:
                                         self._status["current_frame"] = int(ev.get("frame", frame_start))
@@ -718,6 +772,7 @@ class RenderQueueRunner:
                     with self._lock:
                         if self._proc is proc:
                             self._proc = None
+                        self._current_is_video = False
                     if proc is not None:
                         if proc.stdout is not None:
                             try:
@@ -738,6 +793,9 @@ class RenderQueueRunner:
 
                 if self._stop_requested or stopped:
                     stopped = True
+                    if scene_done_frames > 0:
+                        partial_stopped_frames += scene_done_frames
+                        partial_stopped_elapsed += scene_elapsed
                     self._on_event(
                         "scene_progress",
                         {
@@ -779,6 +837,9 @@ class RenderQueueRunner:
                             pass
                 else:
                     err_text = scene_error or _extract_meaningful_error(last_log_lines, ret)
+                    if scene_done_frames > 0:
+                        partial_stopped_frames += scene_done_frames
+                        partial_stopped_elapsed += scene_elapsed
                     fail_info = {
                         "scene": scene_name,
                         "error": err_text,
@@ -815,6 +876,8 @@ class RenderQueueRunner:
                 "failed": failed_scenes,
                 "stopped": stopped,
                 "total_elapsed": total_elapsed,
+                "stopped_frames": partial_stopped_frames,
+                "stopped_elapsed": round(partial_stopped_elapsed, 1),
             }
 
             with self._lock:

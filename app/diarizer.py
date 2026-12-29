@@ -345,19 +345,20 @@ def _agglomerative_cosine_cluster(
                     _weighted_centroid(embeddings[c], weights[c]) for c in clusters
                 ]
                 c_weights = [float(weights[c].sum()) for c in clusters]
-                smallest_idx = int(np.argmin(c_weights))
-                sm_members = clusters[smallest_idx]
-                sm_w = c_weights[smallest_idx]
-                if len(sm_members) == 1 and sm_w < 1.8 and (sm_w / total_w) < 0.15:
-                    other_idxs = [i for i in range(len(clusters)) if i != smallest_idx]
-                    best_other = max(
-                        other_idxs,
-                        key=lambda j: float(centroids[smallest_idx] @ centroids[j]),
-                    )
-                    if float(centroids[smallest_idx] @ centroids[best_other]) >= phantom_merge_sim:
-                        clusters[best_other].extend(sm_members)
-                        clusters.pop(smallest_idx)
-                        merged = True
+                for cand_idx in sorted(range(len(clusters)), key=lambda i: c_weights[i]):
+                    sm_members = clusters[cand_idx]
+                    sm_w = c_weights[cand_idx]
+                    if len(sm_members) == 1 and sm_w < 1.8 and (sm_w / total_w) < 0.15:
+                        other_idxs = [i for i in range(len(clusters)) if i != cand_idx]
+                        best_other = max(
+                            other_idxs,
+                            key=lambda j: float(centroids[cand_idx] @ centroids[j]),
+                        )
+                        if float(centroids[cand_idx] @ centroids[best_other]) >= phantom_merge_sim:
+                            clusters[best_other].extend(sm_members)
+                            clusters.pop(cand_idx)
+                            merged = True
+                            break
 
     labels = [0] * n
     for cid, members in enumerate(clusters):

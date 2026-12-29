@@ -1,6 +1,6 @@
 /* @name: Marathone */
 /* @category: style */
-/* @desc: Графический брутализм: чёрный, кислотный лайм, острые углы и техно-сетка */
+/* @desc: Графический брутализм: чёрный, кислотный лайм, жёсткие тени и техно-сетка */
 
 :root {
   --bg-app: #050505;
@@ -31,11 +31,6 @@
   --warning: #ff6b00;
   --warning-soft: rgba(255, 107, 0, 0.16);
 
-  --radius-sm: 0px;
-  --radius-md: 0px;
-  --radius-lg: 0px;
-  --radius-pill: 0px;
-
   --shadow-modal: 8px 8px 0px var(--accent);
   --wave-color: #c4ff00;
   --wave-idle: rgba(255, 255, 255, 0.18);
@@ -57,12 +52,6 @@
   border-bottom: 2px solid var(--accent);
 }
 
-.tool-tab {
-  font-family: "Cascadia Code", Consolas, monospace;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
 .tool-tab.active {
   background: var(--bg-surface);
   border-color: var(--accent);
@@ -77,8 +66,6 @@
   background: var(--accent);
   color: var(--on-accent);
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -92,19 +79,13 @@
 }
 
 .floating-dock {
-  border-radius: 0px;
   border: 2px solid var(--accent);
   background: #080808;
   box-shadow: 6px 6px 0px var(--accent-soft);
 }
 
 .btn-record-main {
-  border-radius: 0px;
   border-color: var(--accent);
-}
-
-.rec-core {
-  border-radius: 0px;
 }
 
 .history-item.active {
@@ -123,15 +104,6 @@
 .history-item.active .history-delete:hover {
   background: rgba(0, 0, 0, 0.22);
   color: var(--on-accent) !important;
-}
-
-.transcript-title-input,
-.project-title-text,
-.sidebar-section-label,
-.meta-pill {
-  font-family: "Cascadia Code", Consolas, monospace;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
 }
 
 .meta-pill {

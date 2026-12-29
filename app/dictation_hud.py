@@ -77,8 +77,12 @@ class DictationHUD:
         get_status_fn: Callable[[], dict[str, Any]] | None = None,
         target_hwnd: int = 0,
     ) -> None:
-        if os.name != "nt" or position == "hidden":
+        if position == "hidden":
+            with self._lock:
+                self._position = "hidden"
             self.hide()
+            return
+        if os.name != "nt":
             return
         with self._lock:
             self._mode = "recording"
@@ -158,7 +162,17 @@ class DictationHUD:
         if not hwnd:
             return
         try:
-            ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), msg, 0, 0)
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.PostMessageW.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+            ]
+            user32.PostMessageW.restype = wintypes.BOOL
+            user32.PostMessageW(hwnd, msg, 0, 0)
         except Exception:
             pass
 
@@ -233,15 +247,68 @@ class DictationHUD:
         DT_END_ELLIPSIS = 0x8000
         SRCCOPY = 0x00CC0020
 
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
         user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.DefWindowProcW.restype = LRESULT
+        user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
+        user32.RegisterClassExW.restype = wintypes.ATOM
+        user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+        user32.UnregisterClassW.restype = wintypes.BOOL
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            wintypes.HMENU,
+            wintypes.HINSTANCE,
+            wintypes.LPVOID,
+        ]
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.DestroyWindow.restype = wintypes.BOOL
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
         user32.SetWindowPos.argtypes = [
             wintypes.HWND, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
             ctypes.c_int, ctypes.c_int, wintypes.UINT,
         ]
         user32.SetWindowPos.restype = wintypes.BOOL
+        user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
+        user32.SetWindowRgn.restype = ctypes.c_int
         user32.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_ubyte, wintypes.DWORD]
         user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+        user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+        user32.SetTimer.restype = ctypes.c_size_t
+        user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+        user32.KillTimer.restype = wintypes.BOOL
+        user32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT), wintypes.BOOL]
+        user32.InvalidateRect.restype = wintypes.BOOL
+        user32.BeginPaint.argtypes = [wintypes.HWND, ctypes.POINTER(PAINTSTRUCT)]
+        user32.BeginPaint.restype = wintypes.HDC
+        user32.EndPaint.argtypes = [wintypes.HWND, ctypes.POINTER(PAINTSTRUCT)]
+        user32.EndPaint.restype = wintypes.BOOL
+        user32.GetMessageW.argtypes = [
+            ctypes.POINTER(wintypes.MSG),
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        user32.GetMessageW.restype = ctypes.c_int
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.TranslateMessage.restype = wintypes.BOOL
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.DispatchMessageW.restype = LRESULT
+        user32.PostQuitMessage.argtypes = [ctypes.c_int]
+        user32.PostQuitMessage.restype = None
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
         user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
         user32.MonitorFromWindow.restype = wintypes.HANDLE
         user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
@@ -251,6 +318,46 @@ class DictationHUD:
         ]
         user32.DrawTextW.restype = ctypes.c_int
 
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        gdi32.DeleteDC.restype = wintypes.BOOL
+        gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        gdi32.BitBlt.argtypes = [
+            wintypes.HDC,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HDC,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.DWORD,
+        ]
+        gdi32.BitBlt.restype = wintypes.BOOL
+        gdi32.RoundRect.argtypes = [
+            wintypes.HDC,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+        ]
+        gdi32.RoundRect.restype = wintypes.BOOL
+        gdi32.Ellipse.argtypes = [
+            wintypes.HDC,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+        ]
+        gdi32.Ellipse.restype = wintypes.BOOL
+        gdi32.SetBkMode.argtypes = [wintypes.HDC, ctypes.c_int]
+        gdi32.SetBkMode.restype = ctypes.c_int
+        gdi32.SetTextColor.argtypes = [wintypes.HDC, wintypes.DWORD]
+        gdi32.SetTextColor.restype = wintypes.DWORD
         gdi32.CreateFontW.argtypes = [
             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
             wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
@@ -298,7 +405,12 @@ class DictationHUD:
             try:
                 w, h = self._WIDTH, self._HEIGHT
                 mem_dc = gdi32.CreateCompatibleDC(hdc)
+                if not mem_dc:
+                    return
                 bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+                if not bmp:
+                    gdi32.DeleteDC(mem_dc)
+                    return
                 old_bmp = gdi32.SelectObject(mem_dc, bmp)
                 try:
                     with self._lock:
@@ -360,7 +472,7 @@ class DictationHUD:
                         gdi32.DeleteObject(bar_pen)
 
                         # Elapsed timer
-                        gdi32.SelectObject(mem_dc, font_main)
+                        old_font = gdi32.SelectObject(mem_dc, font_main)
                         gdi32.SetTextColor(mem_dc, 0x00F5F2EE)
                         rc_t = wintypes.RECT(80, 0, 134, h)
                         user32.DrawTextW(mem_dc, timer_str, -1, ctypes.byref(rc_t), DT_LEFT | DT_VCENTER | DT_SINGLELINE)
@@ -370,6 +482,7 @@ class DictationHUD:
                         gdi32.SetTextColor(mem_dc, 0x00B8A394)
                         rc_h = wintypes.RECT(134, 0, w - 14, h)
                         user32.DrawTextW(mem_dc, "Esc - отмена", -1, ctypes.byref(rc_h), DT_RIGHT | DT_VCENTER | DT_SINGLELINE)
+                        gdi32.SelectObject(mem_dc, old_font)
 
                     elif mode == "transcribing":
                         # Sliding accent progress bar at bottom
@@ -385,7 +498,7 @@ class DictationHUD:
                         gdi32.DeleteObject(acc_br)
                         gdi32.DeleteObject(acc_pen)
 
-                        gdi32.SelectObject(mem_dc, font_main)
+                        old_font = gdi32.SelectObject(mem_dc, font_main)
                         gdi32.SetTextColor(mem_dc, 0x00F5F2EE)
                         rc = wintypes.RECT(16, 0, w - 16, h - 4)
                         user32.DrawTextW(
@@ -395,6 +508,7 @@ class DictationHUD:
                             ctypes.byref(rc),
                             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                         )
+                        gdi32.SelectObject(mem_dc, old_font)
                     else:
                         dot_map = {
                             "error": 0x004444EF,
@@ -412,7 +526,7 @@ class DictationHUD:
                         gdi32.DeleteObject(dot_br)
                         gdi32.DeleteObject(dot_pen)
 
-                        gdi32.SelectObject(mem_dc, font_main)
+                        old_font = gdi32.SelectObject(mem_dc, font_main)
                         gdi32.SetTextColor(mem_dc, 0x00F5F2EE)
                         rc = wintypes.RECT(32, 0, w - 14, h)
                         user32.DrawTextW(
@@ -422,6 +536,7 @@ class DictationHUD:
                             ctypes.byref(rc),
                             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                         )
+                        gdi32.SelectObject(mem_dc, old_font)
 
                     gdi32.BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY)
                 finally:
@@ -432,52 +547,58 @@ class DictationHUD:
                 user32.EndPaint(hwnd, ctypes.byref(ps))
 
         def _wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-            if msg == WM_MOUSEACTIVATE:
-                return MA_NOACTIVATE
-            if msg == self._WM_APP_UPDATE:
-                with self._lock:
-                    mode = self._mode
-                    pos = self._position
-                    thwnd = self._target_hwnd
-                if mode == "hidden" or pos == "hidden":
-                    user32.KillTimer(hwnd, self._TIMER_ID)
-                    user32.ShowWindow(hwnd, SW_HIDE)
-                else:
-                    _position_window(hwnd, pos, thwnd)
-                    user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
-                    user32.SetTimer(hwnd, self._TIMER_ID, 50, None)
-                    user32.InvalidateRect(hwnd, None, False)
-                return 0
-            if msg == self._WM_APP_HIDE:
-                user32.KillTimer(hwnd, self._TIMER_ID)
-                user32.ShowWindow(hwnd, SW_HIDE)
-                return 0
-            if msg == self._WM_APP_QUIT:
-                user32.KillTimer(hwnd, self._TIMER_ID)
-                user32.DestroyWindow(hwnd)
-                return 0
-            if msg == WM_TIMER:
-                with self._lock:
-                    self._anim_phase += 0.12
-                    mode = self._mode
-                    exp = self._status_expires_at
-                if mode == "status" and exp > 0 and time.monotonic() >= exp:
+            try:
+                if msg == WM_MOUSEACTIVATE:
+                    return MA_NOACTIVATE
+                if msg == self._WM_APP_UPDATE:
                     with self._lock:
-                        self._mode = "hidden"
-                        self._status_expires_at = 0.0
+                        mode = self._mode
+                        pos = self._position
+                        thwnd = self._target_hwnd
+                    if mode == "hidden" or pos == "hidden":
+                        user32.KillTimer(hwnd, self._TIMER_ID)
+                        user32.ShowWindow(hwnd, SW_HIDE)
+                    else:
+                        _position_window(hwnd, pos, thwnd)
+                        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+                        user32.SetTimer(hwnd, self._TIMER_ID, 50, None)
+                        user32.InvalidateRect(hwnd, None, False)
+                    return 0
+                if msg == self._WM_APP_HIDE:
                     user32.KillTimer(hwnd, self._TIMER_ID)
                     user32.ShowWindow(hwnd, SW_HIDE)
                     return 0
-                if mode != "hidden":
-                    user32.InvalidateRect(hwnd, None, False)
-                return 0
-            if msg == WM_PAINT:
-                _paint(hwnd)
-                return 0
-            if msg == WM_DESTROY:
-                user32.PostQuitMessage(0)
-                return 0
-            return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
+                if msg == self._WM_APP_QUIT:
+                    user32.KillTimer(hwnd, self._TIMER_ID)
+                    user32.DestroyWindow(hwnd)
+                    return 0
+                if msg == WM_TIMER:
+                    with self._lock:
+                        self._anim_phase += 0.12
+                        mode = self._mode
+                        exp = self._status_expires_at
+                    if mode == "status" and exp > 0 and time.monotonic() >= exp:
+                        with self._lock:
+                            self._mode = "hidden"
+                            self._status_expires_at = 0.0
+                        user32.KillTimer(hwnd, self._TIMER_ID)
+                        user32.ShowWindow(hwnd, SW_HIDE)
+                        return 0
+                    if mode != "hidden":
+                        user32.InvalidateRect(hwnd, None, False)
+                    return 0
+                if msg == WM_PAINT:
+                    _paint(hwnd)
+                    return 0
+                if msg == WM_DESTROY:
+                    user32.PostQuitMessage(0)
+                    return 0
+                return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
+            except Exception:
+                try:
+                    return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
+                except Exception:
+                    return 0
 
         wnd_proc_ref = WNDPROC(_wnd_proc)
         hinst = kernel32.GetModuleHandleW(None)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import queue
 import re
+import shutil
 import socket
 import threading
 import time
@@ -12,7 +13,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .config import DATA_DIR, RECORDINGS_DIR, sanitize_filename, write_json_atomic, write_text_atomic
+from .config import (
+    DATA_DIR,
+    RECORDINGS_DIR,
+    UPSCALE_PREVIEW_DIR,
+    sanitize_filename,
+    write_json_atomic,
+    write_text_atomic,
+)
+from .media_utils import IMAGE_EXTENSIONS
 from .render_domain import (
     AFTER_FINISH_LABELS,
     DENOISER_LABELS,
@@ -36,6 +45,7 @@ from .telegram_notifier import (
     escape_html,
     get_telegram_file,
     get_telegram_updates,
+    reset_chat_menu_button,
     send_telegram_document,
     send_telegram_message,
     send_telegram_photo,
@@ -53,6 +63,80 @@ ENGINE_CYCLE = ["keep", "CYCLES", "EEVEE"]
 DEVICE_CYCLE = ["keep", "GPU", "CPU"]
 DENOISER_CYCLE = ["AUTO", "OPTIX", "OPENIMAGEDENOISE"]
 FORMAT_CYCLE = ["keep", "PNG", "JPEG", "OPEN_EXR", "FFMPEG_MP4"]
+
+TG_UPSCALE_MODEL_LABELS = {
+    "auto": "Авто",
+    "kandinsky_sr2_w4a8": "Kandinsky SR 2.0",
+    "4x_ultrasharp": "4x-UltraSharp",
+    "realesrgan_x4_anime": "RealESRGAN Art",
+}
+TG_UPSCALE_FACE_LABELS = {
+    "none": "Выкл",
+    "codeformer": "CodeFormer",
+    "gfpgan_v14": "GFPGAN v1.4",
+}
+TG_UPSCALE_FMT_CYCLE = ["PNG", "JPEG", "WEBP"]
+TG_UPSCALE_RENDER_CYCLE = ["ask", "defer", "cpu"]
+_IMAGE_MIME_TO_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+    "image/tiff": ".tif",
+    "image/x-tga": ".tga",
+}
+
+
+def parse_upscale_caption_modifiers(caption: str) -> dict[str, Any]:
+    """Parse one-shot modifiers from a Telegram image caption (2x, 4x, ultra, art, kandinsky, jpg, webp, face, seamless)."""
+    tokens = {
+        tok.strip(".,!?;:/#").lower()
+        for tok in str(caption or "").split()
+        if tok.strip()
+    }
+    scale_mode: str | None = None
+    if tokens & {"2x", "2х", "x2", "х2"}:
+        scale_mode = "2x"
+    elif tokens & {"4x", "4х", "x4", "х4"}:
+        scale_mode = "4x"
+    elif tokens & {"1x", "1х", "x1", "х1"}:
+        scale_mode = "1x"
+
+    model_id: str | None = None
+    if tokens & {"kandinsky", "ksr", "sr", "кандинский"}:
+        model_id = "kandinsky_sr2_w4a8"
+    elif tokens & {"ultra", "ultrasharp", "3d", "tex", "texture", "ультра"}:
+        model_id = "4x_ultrasharp"
+    elif tokens & {"art", "anime", "2d", "арт", "аниме"}:
+        model_id = "realesrgan_x4_anime"
+
+    out_format: str | None = None
+    if "png" in tokens:
+        out_format = "PNG"
+    elif tokens & {"jpg", "jpeg"}:
+        out_format = "JPEG"
+    elif "webp" in tokens:
+        out_format = "WEBP"
+
+    face_restore: str | None = None
+    if "codeformer" in tokens:
+        face_restore = "codeformer"
+    elif "gfpgan" in tokens:
+        face_restore = "gfpgan_v14"
+    elif tokens & {"face", "faces", "лица", "лицо"}:
+        face_restore = "auto"
+    elif tokens & {"noface", "nofaces"}:
+        face_restore = "none"
+
+    seamless: bool = bool(tokens & {"seamless", "tile", "тайл", "бесшовный"})
+    return {
+        "scale_mode": scale_mode,
+        "model_id": model_id,
+        "out_format": out_format,
+        "face_restore": face_restore,
+        "seamless": seamless,
+    }
 
 
 def _progress_bar(done: int, total: int, width: int = 10) -> str:
@@ -111,7 +195,6 @@ class TelegramRemoteBot:
         self._pending_input: dict[str, Any] | None = None
         self._loading_notice_msg_id: int | None = None
         self._startup_notified = False
-        self._miniapp_url = ""
 
         # LRU path token registry keeping callback_data under 64 bytes (drives never evicted)
         self._path_tokens: OrderedDict[str, str] = OrderedDict()
@@ -127,13 +210,13 @@ class TelegramRemoteBot:
         self._whisper_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._whisper_active_count = 0
 
-    def set_miniapp_url(self, url: str) -> None:
-        with self._lock:
-            self._miniapp_url = str(url or "").strip()
-
-    def get_miniapp_url(self) -> str:
-        with self._lock:
-            return self._miniapp_url
+        # Telegram Image Upscale queue & caches
+        self._upscale_queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=20)
+        self._upscale_worker: threading.Thread | None = None
+        self._upscale_deferred: list[dict[str, Any]] = []
+        self._upscale_pending: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._upscale_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._upscale_active_count = 0
 
     def get_state(self) -> dict[str, Any]:
         with self._lock:
@@ -148,7 +231,18 @@ class TelegramRemoteBot:
     ) -> dict[str, Any]:
         rows: list[list[dict[str, str]]] = []
         if will_shutdown:
-            rows.append([{"text": "🛑 Отменить выключение ПК", "callback_data": "pow:shut_cancel"}])
+            pkind = ""
+            if hasattr(self._api, "get_scheduled_power_kind"):
+                try:
+                    pkind = str(self._api.get_scheduled_power_kind() or "")
+                except Exception:
+                    pkind = ""
+            cancel_lbl = (
+                "🛑 Отменить сон ПК"
+                if pkind == "sleep"
+                else ("🛑 Отменить перезагрузку ПК" if pkind == "restart" else "🛑 Отменить выключение ПК")
+            )
+            rows.append([{"text": cancel_lbl, "callback_data": "pow:shut_cancel"}])
         # Use m:open_main so tapping "Пульт" under a render report never overwrites the report
         row_btns = [{"text": "🏠 Пульт", "callback_data": "m:open_main"}]
         if has_completed:
@@ -157,12 +251,11 @@ class TelegramRemoteBot:
         return {"inline_keyboard": rows}
 
     def build_test_keyboard(self) -> dict[str, Any]:
-        rows: list[list[dict[str, Any]]] = []
-        url = self.get_miniapp_url()
-        if url:
-            rows.append([{"text": "📱 Открыть приложение", "web_app": {"url": url}}])
-        rows.append([{"text": "🎛 Открыть пульт в чате", "callback_data": "m:open_main"}])
-        return {"inline_keyboard": rows}
+        return {
+            "inline_keyboard": [
+                [{"text": "🎛 Открыть пульт в чате", "callback_data": "m:open_main"}]
+            ]
+        }
 
     def configure(
         self,
@@ -211,16 +304,27 @@ class TelegramRemoteBot:
                     name="MultiTool-TelegramBot",
                 )
                 self._thread = th
-                self._whisper_queue = queue.Queue(maxsize=20)
+                wq = queue.Queue(maxsize=20)
+                self._whisper_queue = wq
                 wth = threading.Thread(
                     target=self._tg_whisper_worker_loop,
-                    args=(ev,),
+                    args=(ev, wq),
                     daemon=True,
                     name="MultiTool-TgWhisperQueue",
                 )
                 self._whisper_worker = wth
+                uq = queue.Queue(maxsize=20)
+                self._upscale_queue = uq
+                uth = threading.Thread(
+                    target=self._tg_upscale_worker_loop,
+                    args=(ev, uq),
+                    daemon=True,
+                    name="MultiTool-TgUpscaleQueue",
+                )
+                self._upscale_worker = uth
             th.start()
             wth.start()
+            uth.start()
 
     def stop(self) -> None:
         with self._lifecycle_lock:
@@ -232,16 +336,24 @@ class TelegramRemoteBot:
             th = self._thread
             wth = self._whisper_worker
             wq = self._whisper_queue
+            uth = self._upscale_worker
+            uq = self._upscale_queue
             self._running = False
             self._connected = False
             self._last_error = ""
             self._pending_input = None
             self._thread = None
             self._whisper_worker = None
+            self._upscale_worker = None
             self._whisper_deferred.clear()
+            self._upscale_deferred.clear()
         ev.set()
         try:
             wq.put_nowait(None)
+        except Exception:
+            pass
+        try:
+            uq.put_nowait(None)
         except Exception:
             pass
         abort_active_updates_request()
@@ -249,6 +361,8 @@ class TelegramRemoteBot:
             th.join(timeout=2.5)
         if wth is not None and wth.is_alive() and wth is not threading.current_thread():
             wth.join(timeout=2.0)
+        if uth is not None and uth.is_alive() and uth is not threading.current_thread():
+            uth.join(timeout=2.0)
 
     def _register_path(self, path_str: str, *, pin: bool = False) -> str:
         norm = str(path_str)
@@ -338,11 +452,14 @@ class TelegramRemoteBot:
                             {"command": "scenes", "description": "Сцены и кадры"},
                             {"command": "settings", "description": "Настройки рендера"},
                             {"command": "whisper", "description": "Карманный Whisper (голосовые)"},
+                            {"command": "upscale", "description": "Апскейл картинок (настройки)"},
+                            {"command": "show", "description": "Показать окно MultiTool на ПК"},
                             {"command": "power", "description": "Питание ПК"},
                             {"command": "help", "description": "Справка по командам"},
                         ],
                     )
                     if cmd_res.get("ok"):
+                        reset_chat_menu_button(token, chat_id)
                         commands_registered = True
 
                 if notify_startup and not self._startup_notified and not stop_event.is_set():
@@ -492,6 +609,9 @@ class TelegramRemoteBot:
         if self._extract_media_info(msg) is not None:
             self._handle_media_message(token, allowed_chat_id, msg)
             return
+        if self._extract_image_info(msg) is not None:
+            self._handle_image_message(token, allowed_chat_id, msg)
+            return
         text = str(msg.get("text") or "").strip()
         if not text:
             return
@@ -615,10 +735,29 @@ class TelegramRemoteBot:
             self._send_new_panel(token, chat_id, body, markup)
             return
 
+        if cmd == "/upscale":
+            self._pending_input = None
+            body, markup = self._render_upscale_screen()
+            self._send_new_panel(token, chat_id, body, markup)
+            return
+
+        if cmd == "/show":
+            self._pending_input = None
+            res = self._api.show_main_window() if hasattr(self._api, "show_main_window") else {"ok": False}
+            if res.get("ok"):
+                send_telegram_message(token, chat_id, "🖥 Окно MultiTool открыто на экране ПК.")
+            else:
+                send_telegram_message(
+                    token,
+                    chat_id,
+                    f"❌ Не удалось открыть окно: {res.get('error') or 'окно недоступно'}",
+                )
+            return
+
         if cmd == "/help":
             self._pending_input = None
             help_text = (
-                "<b>Пульт MultiTool (Blender Render Queue + Whisper)</b>\n\n"
+                "<b>Пульт MultiTool (Blender Render Queue + Whisper + Апскейл)</b>\n\n"
                 "/panel - открыть главный пульт\n"
                 "/status - проверить статус рендера\n"
                 "/preview - прислать последний отрендеренный кадр\n"
@@ -626,7 +765,11 @@ class TelegramRemoteBot:
                 "/scenes - включить/выключить сцены и кадры\n"
                 "/settings - настройки рендера (сэмплы, движок, формат)\n"
                 "/whisper - настройки карманного Whisper\n"
+                "/upscale - настройки апскейла картинок\n"
+                "/show - показать окно MultiTool на экране ПК\n"
                 "/power - сон и выключение ПК\n\n"
+                "Отправь картинку (фото или файлом до 20 МБ), чтобы получить апскейл файлом без сжатия. "
+                "В подписи можно указать: <code>2x</code>, <code>4x</code>, <code>kandinsky</code>, <code>ultra</code>, <code>art</code>, <code>jpg</code>, <code>webp</code>, <code>face</code>, <code>seamless</code>.\n\n"
                 "Перешли голосовое, кружок, аудио или видео (до 20 МБ) для расшифровки. "
                 "В подписи можно указать: <code>ru</code>, <code>en</code>, <code>srt</code>, <code>speakers</code>."
             )
@@ -639,8 +782,13 @@ class TelegramRemoteBot:
             )
             return
 
-        # Pending custom text input (samples or frame range)
+        # Pending custom text input (samples or frame range) with 300s expiry
         pending = self._pending_input
+        if pending:
+            pending_ts = float(pending.get("ts") or 0.0)
+            if pending_ts > 0.0 and (time.monotonic() - pending_ts) > 300.0:
+                self._pending_input = None
+                pending = None
         if pending:
             ptype = pending.get("type")
             if ptype == "samples":
@@ -767,8 +915,8 @@ class TelegramRemoteBot:
         if not (group == "sc" and action == "fr_cancel"):
             self._pending_input = None
 
-        # Dedicated open-panel callback from photo previews / reports / /help:
-        # never deletes the photo or overwrites the render summary report!
+        # Dedicated open-panel callback from photo previews / reports / /help / upscale docs:
+        # never deletes the photo/file or overwrites the render summary report!
         if group == "m" and action == "open_main":
             self._pending_input = None
             answer_callback_query(token, cq_id)
@@ -776,13 +924,27 @@ class TelegramRemoteBot:
             self._send_new_panel(token, chat_id, body, markup)
             return
 
-        # Only bind panel_message_id when clicking inside a real text panel (not media)
+        if group == "m" and action == "open_upscale":
+            self._pending_input = None
+            answer_callback_query(token, cq_id)
+            body, markup = self._render_upscale_screen()
+            self._send_new_panel(token, chat_id, body, markup)
+            return
+
+        # Only bind panel_message_id when clicking inside a real text panel (not media or non-panel messages)
+        is_panel_cb = not (
+            (group == "tw" and action not in ("tog_en", "tog_diar", "tog_hist"))
+            or (group == "tu" and action not in ("tog_en", "cyc_mod", "cyc_sc", "cyc_fmt", "cyc_face", "cyc_ren"))
+            or (group == "r" and action == "preview")
+            or (group == "pow" and action == "shut_cancel")
+        )
         effective_msg_id: int | None = None
         if msg_id and not is_media_msg:
             effective_msg_id = int(msg_id)
-            with self._lock:
-                if self._panel_message_id is None:
-                    self._panel_message_id = effective_msg_id
+            if is_panel_cb:
+                with self._lock:
+                    if self._panel_message_id is None:
+                        self._panel_message_id = effective_msg_id
 
         if group == "m":
             self._pending_input = None
@@ -813,11 +975,19 @@ class TelegramRemoteBot:
             elif action == "whisp":
                 body, markup = self._render_whisper_screen()
                 self._edit_or_send_panel(token, chat_id, effective_msg_id, body, markup)
+            elif action == "upscale":
+                body, markup = self._render_upscale_screen()
+                self._edit_or_send_panel(token, chat_id, effective_msg_id, body, markup)
             return
 
         # Pocket Whisper callbacks (F-02)
         if group == "tw":
             self._handle_whisper_callback(token, chat_id, cq_id, effective_msg_id, action, parts)
+            return
+
+        # Telegram Image Upscale callbacks
+        if group == "tu":
+            self._handle_upscale_callback(token, chat_id, cq_id, effective_msg_id, action, parts)
             return
 
         # Render control actions
@@ -1051,6 +1221,7 @@ class TelegramRemoteBot:
                     "scene_index": idx,
                     "blend_path": proj["path"],
                     "page": page,
+                    "ts": time.monotonic(),
                 }
                 answer_callback_query(token, cq_id)
                 body = (
@@ -1147,7 +1318,7 @@ class TelegramRemoteBot:
                 return
 
             if action == "smp_custom":
-                self._pending_input = {"type": "samples"}
+                self._pending_input = {"type": "samples", "ts": time.monotonic()}
                 answer_callback_query(token, cq_id)
                 body = (
                     "🔢 <b>Свои сэмплы</b>\n\n"
@@ -1182,6 +1353,19 @@ class TelegramRemoteBot:
 
         # PC Power actions (always 2-step confirmation)
         if group == "pow":
+            if action == "show_win":
+                res = self._api.show_main_window() if hasattr(self._api, "show_main_window") else {"ok": False}
+                if res.get("ok"):
+                    answer_callback_query(token, cq_id, "Окно MultiTool показано на экране ПК")
+                else:
+                    answer_callback_query(
+                        token,
+                        cq_id,
+                        str(res.get("error") or "Не удалось открыть окно"),
+                        show_alert=True,
+                    )
+                return
+
             if action == "sleep_ask":
                 answer_callback_query(token, cq_id)
                 running = bool(self._api.get_render_status().get("running"))
@@ -1440,9 +1624,6 @@ class TelegramRemoteBot:
         lines.append(f"После рендера: {after}")
 
         rows: list[list[dict[str, Any]]] = []
-        miniapp_url = self.get_miniapp_url()
-        if miniapp_url:
-            rows.append([{"text": "📱 Открыть приложение", "web_app": {"url": miniapp_url}}])
         if running:
             pause_btn = (
                 {"text": "▶ Продолжить", "callback_data": "r:pause"}
@@ -1481,7 +1662,13 @@ class TelegramRemoteBot:
             [
                 {"text": "⚙ Настройки", "callback_data": "m:cfg"},
                 {"text": "🎙 Whisper", "callback_data": "m:whisp"},
-                {"text": "⚡ Питание", "callback_data": "m:pow"},
+                {"text": "✨ Апскейл", "callback_data": "m:upscale"},
+            ]
+        )
+        rows.append(
+            [
+                {"text": "⚡ Питание ПК", "callback_data": "m:pow"},
+                {"text": "🖥 Показать окно", "callback_data": "pow:show_win"},
             ]
         )
         if self._api.is_shutdown_scheduled():
@@ -1829,7 +2016,10 @@ class TelegramRemoteBot:
                 {"text": "😴 Сон сейчас", "callback_data": "pow:sleep_ask"},
                 {"text": "⏻ Выключить сейчас", "callback_data": "pow:shut_ask"},
             ],
-            [{"text": "🛑 Отменить выключение", "callback_data": "pow:shut_cancel"}],
+            [
+                {"text": "🖥 Показать окно ПК", "callback_data": "pow:show_win"},
+                {"text": "🛑 Отменить выключение", "callback_data": "pow:shut_cancel"},
+            ],
             [{"text": "🏠 Пульт", "callback_data": "m:main"}],
         ]
         return "\n".join(lines), {"inline_keyboard": rows}
@@ -2034,6 +2224,9 @@ class TelegramRemoteBot:
                         return
                     self._whisper_deferred.append(job)
                     pos = len(self._whisper_deferred)
+                if not self._api.get_render_status().get("running"):
+                    self.on_render_finished()
+                    return
                 send_telegram_message(
                     token,
                     chat_id,
@@ -2082,19 +2275,27 @@ class TelegramRemoteBot:
             return False
 
     def on_render_finished(self) -> None:
-        """Drain deferred Telegram Whisper jobs after Blender render queue finishes."""
+        """Drain deferred Telegram Whisper and Upscale jobs after Blender render queue finishes."""
         with self._lock:
-            if not self._running or not self._whisper_deferred:
+            if not self._running:
                 return
-            deferred = list(self._whisper_deferred)
+            deferred_w = list(self._whisper_deferred)
             self._whisper_deferred.clear()
-        for job in deferred:
+            deferred_u = list(self._upscale_deferred)
+            self._upscale_deferred.clear()
+        for job in deferred_w:
             self._enqueue_whisper_job(job)
+        for job in deferred_u:
+            self._enqueue_upscale_job(job)
 
-    def _tg_whisper_worker_loop(self, stop_event: threading.Event) -> None:
+    def _tg_whisper_worker_loop(
+        self,
+        stop_event: threading.Event,
+        wq: queue.Queue[dict[str, Any] | None],
+    ) -> None:
         while not stop_event.is_set():
             try:
-                job = self._whisper_queue.get(timeout=0.5)
+                job = wq.get(timeout=0.5)
             except queue.Empty:
                 continue
             if job is None or stop_event.is_set():
@@ -2102,22 +2303,27 @@ class TelegramRemoteBot:
             with self._lock:
                 self._whisper_active_count += 1
             try:
-                self._process_whisper_job(job)
+                self._process_whisper_job(job, stop_event)
             except Exception as exc:
-                msg_id = job.get("status_msg_id")
-                if msg_id:
-                    edit_telegram_message(
-                        job["token"],
-                        job["chat_id"],
-                        int(msg_id),
-                        f"❌ Ошибка расшифровки: {escape_html(str(exc))}",
-                        parse_mode="HTML",
-                    )
+                if not stop_event.is_set():
+                    msg_id = job.get("status_msg_id")
+                    if msg_id:
+                        edit_telegram_message(
+                            job["token"],
+                            job["chat_id"],
+                            int(msg_id),
+                            f"❌ Ошибка расшифровки: {escape_html(str(exc))}",
+                            parse_mode="HTML",
+                        )
             finally:
                 with self._lock:
                     self._whisper_active_count = max(0, self._whisper_active_count - 1)
 
-    def _process_whisper_job(self, job: dict[str, Any]) -> None:
+    def _process_whisper_job(
+        self, job: dict[str, Any], stop_event: threading.Event | None = None
+    ) -> None:
+        if stop_event is not None and stop_event.is_set():
+            return
         token = job["token"]
         chat_id = job["chat_id"]
         status_msg_id = job.get("status_msg_id")
@@ -2126,6 +2332,8 @@ class TelegramRemoteBot:
             ext = ".ogg"
 
         file_info = get_telegram_file(token, job["file_id"])
+        if stop_event is not None and stop_event.is_set():
+            return
         if not file_info.get("ok"):
             err = str(file_info.get("error") or "Не удалось получить файл от Telegram")
             if status_msg_id:
@@ -2150,6 +2358,8 @@ class TelegramRemoteBot:
                 temp_media,
                 max_bytes=MAX_TG_DOWNLOAD_BYTES,
             )
+            if stop_event is not None and stop_event.is_set():
+                return
             if not dl.get("ok"):
                 err = str(dl.get("error") or "Ошибка загрузки файла")
                 if status_msg_id:
@@ -2177,6 +2387,7 @@ class TelegramRemoteBot:
                 force_device=job.get("force_device"),
                 save_to_history=bool(job.get("save_history", True)),
                 replace_item_id=job.get("replace_item_id"),
+                stop_event=stop_event,
             )
         finally:
             try:
@@ -2184,6 +2395,9 @@ class TelegramRemoteBot:
                     temp_media.unlink(missing_ok=True)
             except OSError:
                 pass
+
+        if stop_event is not None and stop_event.is_set():
+            return
 
         if not tr_res.get("ok"):
             err = str(tr_res.get("error") or "Не удалось расшифровать аудио")
@@ -2274,8 +2488,10 @@ class TelegramRemoteBot:
             return {"ok": False, "error": f"Нет данных для формата {fmt.upper()}"}
         RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
         safe_stem = sanitize_filename(str(entry.get("title") or "transcript"))[:48]
-        tmp_doc = RECORDINGS_DIR / f"tg_{safe_stem}_{wid}.{fmt}"
+        tmp_dir = RECORDINGS_DIR / f"tg_exp_{uuid.uuid4().hex[:10]}"
+        tmp_doc = tmp_dir / f"{safe_stem}.{fmt}"
         try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
             write_text_atomic(tmp_doc, content, do_fsync=False)
             return send_telegram_document(
                 token,
@@ -2288,6 +2504,8 @@ class TelegramRemoteBot:
             try:
                 if tmp_doc.exists():
                     tmp_doc.unlink(missing_ok=True)
+                if tmp_dir.exists():
+                    tmp_dir.rmdir()
             except OSError:
                 pass
 
@@ -2364,10 +2582,29 @@ class TelegramRemoteBot:
                     edit_telegram_message(token, chat_id, effective_msg_id, "❌ Расшифровка отменена.")
                 return
             if action == "def":
-                answer_callback_query(token, cq_id, "Отложено до конца рендера")
+                if not self._api.get_render_status().get("running"):
+                    answer_callback_query(token, cq_id, "Рендер уже завершён, запускаю...")
+                    job["status_msg_id"] = effective_msg_id
+                    if effective_msg_id:
+                        edit_telegram_message(token, chat_id, effective_msg_id, "⬇️ Скачиваю аудио...")
+                    self._enqueue_whisper_job(job)
+                    return
                 with self._lock:
+                    if len(self._whisper_deferred) >= 20:
+                        answer_callback_query(
+                            token,
+                            cq_id,
+                            "Очередь отложенных расшифровок переполнена (макс. 20)",
+                            show_alert=True,
+                        )
+                        return
                     self._whisper_deferred.append(job)
                     pos = len(self._whisper_deferred)
+                if not self._api.get_render_status().get("running"):
+                    answer_callback_query(token, cq_id, "Рендер завершился, запускаю...")
+                    self.on_render_finished()
+                    return
+                answer_callback_query(token, cq_id, "Отложено до конца рендера")
                 if effective_msg_id:
                     edit_telegram_message(
                         token,
@@ -2383,4 +2620,647 @@ class TelegramRemoteBot:
             if effective_msg_id:
                 edit_telegram_message(token, chat_id, effective_msg_id, "⬇️ Скачиваю аудио (CPU)...")
             self._enqueue_whisper_job(job)
+            return
+
+    # ------------------------------------------------------------------
+    # Telegram Image Upscale: Reception, Queue & Document Delivery
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _extract_image_info(msg: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(msg, dict):
+            return None
+        photos = msg.get("photo")
+        if isinstance(photos, list) and photos:
+            valid = [p for p in photos if isinstance(p, dict) and p.get("file_id")]
+            if valid:
+                best = max(
+                    valid,
+                    key=lambda p: (
+                        int(p.get("width") or 0) * int(p.get("height") or 0),
+                        int(p.get("file_size") or 0),
+                    ),
+                )
+                return {
+                    "kind": "photo",
+                    "file_id": str(best.get("file_id") or ""),
+                    "file_size": int(best.get("file_size") or 0),
+                    "width": int(best.get("width") or 0),
+                    "height": int(best.get("height") or 0),
+                    "ext": ".jpg",
+                    "stem": f"photo_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+                }
+        doc = msg.get("document")
+        if isinstance(doc, dict) and doc.get("file_id"):
+            fname = str(doc.get("file_name") or "").strip()
+            ext = Path(fname).suffix.lower() if fname else ""
+            mime = str(doc.get("mime_type") or "").strip().lower()
+            if ext in MEDIA_EXTENSIONS:
+                return None
+            if ext not in IMAGE_EXTENSIONS:
+                if mime in _IMAGE_MIME_TO_EXT:
+                    ext = _IMAGE_MIME_TO_EXT[mime]
+                else:
+                    return None
+            stem = Path(fname).stem if fname else f"image_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            return {
+                "kind": "document",
+                "file_id": str(doc.get("file_id") or ""),
+                "file_size": int(doc.get("file_size") or 0),
+                "width": 0,
+                "height": 0,
+                "ext": ext,
+                "stem": stem or f"image_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+            }
+        return None
+
+    def _render_upscale_screen(self, banner: str = "") -> tuple[str, dict[str, Any]]:
+        s = self._api.get_settings_snapshot()
+        en = s.get("tg_upscale_enabled", True)
+        mod_id = str(s.get("tg_upscale_model") or "auto")
+        sc = str(s.get("tg_upscale_scale") or "4x")
+        fmt = str(s.get("tg_upscale_format") or "PNG").upper()
+        face = str(s.get("tg_upscale_face_restore") or "none").lower()
+        during = str(s.get("tg_upscale_during_render") or "ask").lower()
+
+        during_lbl = {
+            "ask": "Спрашивать в чате",
+            "defer": "После рендера",
+            "cpu": "На CPU (ONNX)",
+        }.get(during, "Спрашивать в чате")
+
+        upscaler = getattr(self._api, "_upscaler", None)
+        installed_models = upscaler.list_installed_upscale_models() if upscaler else []
+        resolved_auto = (
+            upscaler.resolve_available_upscale_model(mod_id) if upscaler else None
+        )
+        mod_lbl = TG_UPSCALE_MODEL_LABELS.get(mod_id, mod_id)
+        if mod_id == "auto" and resolved_auto:
+            mod_detail = f"Авто ({resolved_auto['name']})"
+        elif resolved_auto:
+            mod_detail = resolved_auto["name"]
+        elif not installed_models:
+            mod_detail = "⚠️ нет скачанных моделей"
+        else:
+            mod_detail = mod_lbl
+
+        face_lbl = TG_UPSCALE_FACE_LABELS.get(face, face)
+        with self._lock:
+            q_len = self._upscale_queue.qsize() + self._upscale_active_count
+            def_len = len(self._upscale_deferred)
+
+        lines = [
+            f"{banner}✨ <b>Апскейл картинок (Telegram)</b>",
+            f"Модель: <b>{escape_html(mod_detail)}</b>",
+            f"Масштаб: <b>{escape_html(sc)}</b> · Формат файла: <b>{escape_html(fmt)}</b>",
+            f"Восстановление лиц: <b>{escape_html(face_lbl)}</b>",
+            f"В очереди: <b>{q_len}</b>" + (f" · Отложено: <b>{def_len}</b>" if def_len else ""),
+            f"При рендере Blender: <b>{during_lbl}</b>",
+            "",
+            "Просто отправь фото или картинку файлом (до 20 МБ), и бот вернёт апскейл файлом без сжатия.",
+            "Подписи-модификаторы: <code>2x</code>, <code>4x</code>, <code>kandinsky</code>, <code>ultra</code>, <code>art</code>, <code>jpg</code>, <code>webp</code>, <code>face</code>, <code>seamless</code>.",
+        ]
+        rows = [
+            [
+                {
+                    "text": f"Приём картинок: {'✅ Вкл' if en else '⬜ Выкл'}",
+                    "callback_data": "tu:tog_en",
+                }
+            ],
+            [
+                {"text": f"Модель: {mod_lbl}", "callback_data": "tu:cyc_mod"},
+                {"text": f"Масштаб: {sc}", "callback_data": "tu:cyc_sc"},
+            ],
+            [
+                {"text": f"Формат: {fmt}", "callback_data": "tu:cyc_fmt"},
+                {"text": f"Лица: {face_lbl}", "callback_data": "tu:cyc_face"},
+            ],
+            [
+                {"text": f"При рендере: {during_lbl}", "callback_data": "tu:cyc_ren"},
+            ],
+            [{"text": "🏠 Пульт", "callback_data": "m:main"}],
+        ]
+        return "\n".join(lines), {"inline_keyboard": rows}
+
+    def _handle_image_message(self, token: str, chat_id: str, msg: dict[str, Any]) -> None:
+        info = self._extract_image_info(msg)
+        if not info or not info.get("file_id"):
+            return
+        reply_to = msg.get("message_id")
+        s = self._api.get_settings_snapshot()
+        if not s.get("tg_upscale_enabled", True):
+            send_telegram_message(
+                token,
+                chat_id,
+                "Апскейл картинок в Telegram выключен в настройках. Включить можно через /upscale.",
+                reply_to_message_id=reply_to,
+            )
+            return
+
+        fsize = int(info.get("file_size") or 0)
+        if fsize > MAX_TG_DOWNLOAD_BYTES:
+            mb = round(fsize / (1024 * 1024), 1)
+            send_telegram_message(
+                token,
+                chat_id,
+                f"❌ Файл слишком большой ({mb} МБ). Telegram Bot API позволяет скачивать файлы до 20 МБ.",
+                reply_to_message_id=reply_to,
+            )
+            return
+
+        upscaler = getattr(self._api, "_upscaler", None)
+        if upscaler is None:
+            send_telegram_message(
+                token,
+                chat_id,
+                "❌ Сервис апскейла недоступен.",
+                reply_to_message_id=reply_to,
+            )
+            return
+
+        mods = parse_upscale_caption_modifiers(str(msg.get("caption") or ""))
+        req_model = mods["model_id"] or str(s.get("tg_upscale_model") or "auto")
+        scale_mode = mods["scale_mode"] or str(s.get("tg_upscale_scale") or "4x")
+        out_format = mods["out_format"] or str(s.get("tg_upscale_format") or "PNG")
+        face_restore = (
+            mods["face_restore"]
+            if mods["face_restore"] is not None
+            else str(s.get("tg_upscale_face_restore") or "none")
+        )
+        if not upscaler.list_installed_upscale_models():
+            send_telegram_message(
+                token,
+                chat_id,
+                "❌ На ПК не скачана ни одна модель апскейла. Открой вкладку «Апскейл» в MultiTool и скачай модель.",
+                reply_to_message_id=reply_to,
+            )
+            return
+
+        job: dict[str, Any] = {
+            "token": token,
+            "chat_id": chat_id,
+            "reply_to": reply_to,
+            "file_id": info["file_id"],
+            "ext": info["ext"],
+            "stem": info["stem"],
+            "model_id": req_model,
+            "scale_mode": scale_mode,
+            "out_format": out_format,
+            "face_restore": face_restore,
+            "seamless": bool(mods["seamless"]),
+            "force_device": None,
+            "status_msg_id": None,
+        }
+
+        render_running = bool(self._api.get_render_status().get("running"))
+        if render_running:
+            policy = str(s.get("tg_upscale_during_render") or "ask").lower()
+            if policy == "ask":
+                uid = uuid.uuid4().hex[:8]
+                with self._lock:
+                    if len(self._upscale_pending) >= 20:
+                        self._upscale_pending.popitem(last=False)
+                    self._upscale_pending[uid] = job
+                send_telegram_message(
+                    token,
+                    chat_id,
+                    "🎨 Сейчас идёт рендер Blender. Как обработать апскейл этой картинки?",
+                    reply_to_message_id=reply_to,
+                    reply_markup={
+                        "inline_keyboard": [
+                            [
+                                {"text": "🖥 На CPU (ONNX)", "callback_data": f"tu:cpu:{uid}"},
+                                {"text": "⏳ После рендера", "callback_data": f"tu:def:{uid}"},
+                            ],
+                            [{"text": "❌ Отмена", "callback_data": f"tu:drop:{uid}"}],
+                        ]
+                    },
+                )
+                return
+            if policy == "defer":
+                with self._lock:
+                    if len(self._upscale_deferred) >= 20:
+                        send_telegram_message(
+                            token,
+                            chat_id,
+                            "❌ Очередь отложенного апскейла переполнена (макс. 20).",
+                            reply_to_message_id=reply_to,
+                        )
+                        return
+                    self._upscale_deferred.append(job)
+                    pos = len(self._upscale_deferred)
+                if not self._api.get_render_status().get("running"):
+                    self.on_render_finished()
+                    return
+                send_telegram_message(
+                    token,
+                    chat_id,
+                    f"⏳ Идёт рендер Blender. Апскейл отложен (#{pos}) и запустится автоматически после завершения.",
+                    reply_to_message_id=reply_to,
+                )
+                return
+            job["force_device"] = "cpu"
+
+        self._enqueue_upscale_job(job)
+
+    def _enqueue_upscale_job(self, job: dict[str, Any]) -> bool:
+        token = job["token"]
+        chat_id = job["chat_id"]
+        sc_hint = str(job.get("scale_mode") or "4x")
+
+        with self._lock:
+            pending_ahead = self._upscale_queue.qsize() + self._upscale_active_count
+        if job.get("status_msg_id") is None:
+            status_txt = (
+                f"⏳ Картинка в очереди на апскейл {sc_hint} (#{pending_ahead + 1})..."
+                if pending_ahead > 0
+                else f"⬇️ Скачиваю картинку для апскейла {sc_hint}..."
+            )
+            res = send_telegram_message(
+                token,
+                chat_id,
+                status_txt,
+                reply_to_message_id=job.get("reply_to"),
+            )
+            if res.get("ok") and isinstance(res.get("result"), dict):
+                job["status_msg_id"] = res["result"].get("message_id")
+
+        try:
+            self._upscale_queue.put_nowait(job)
+            return True
+        except queue.Full:
+            if job.get("status_msg_id"):
+                edit_telegram_message(
+                    token,
+                    chat_id,
+                    int(job["status_msg_id"]),
+                    "❌ Очередь апскейла переполнена (макс. 20). Попробуй позже.",
+                )
+            return False
+
+    def _tg_upscale_worker_loop(
+        self,
+        stop_event: threading.Event,
+        uq: queue.Queue[dict[str, Any] | None],
+    ) -> None:
+        while not stop_event.is_set():
+            try:
+                job = uq.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if job is None or stop_event.is_set():
+                break
+            with self._lock:
+                self._upscale_active_count += 1
+            try:
+                self._process_upscale_job(job, stop_event)
+            except Exception as exc:
+                if not stop_event.is_set():
+                    msg_id = job.get("status_msg_id")
+                    if msg_id:
+                        edit_telegram_message(
+                            job["token"],
+                            job["chat_id"],
+                            int(msg_id),
+                            f"❌ Ошибка апскейла: {escape_html(str(exc))}",
+                            parse_mode="HTML",
+                        )
+            finally:
+                with self._lock:
+                    self._upscale_active_count = max(0, self._upscale_active_count - 1)
+
+    def _process_upscale_job(
+        self, job: dict[str, Any], stop_event: threading.Event | None = None
+    ) -> None:
+        if stop_event is not None and stop_event.is_set():
+            return
+        token = job["token"]
+        chat_id = job["chat_id"]
+        status_msg_id = job.get("status_msg_id")
+        ext = str(job.get("ext") or ".png").lower()
+        if ext not in IMAGE_EXTENSIONS:
+            ext = ".png"
+
+        file_info = get_telegram_file(token, job["file_id"])
+        if stop_event is not None and stop_event.is_set():
+            return
+        if not file_info.get("ok"):
+            err = str(file_info.get("error") or "Не удалось получить файл от Telegram")
+            if status_msg_id:
+                edit_telegram_message(token, chat_id, int(status_msg_id), f"❌ {err}")
+            return
+        if int(file_info.get("file_size") or 0) > MAX_TG_DOWNLOAD_BYTES:
+            if status_msg_id:
+                edit_telegram_message(
+                    token,
+                    chat_id,
+                    int(status_msg_id),
+                    "❌ Файл превышает лимит Telegram Bot API (20 МБ).",
+                )
+            return
+
+        UPSCALE_PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+        job_dir = UPSCALE_PREVIEW_DIR / f"tg_up_{uuid.uuid4().hex[:12]}"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        src_tmp = job_dir / f"in{ext}"
+        try:
+            dl = download_telegram_file(
+                token,
+                file_info["file_path"],
+                src_tmp,
+                max_bytes=MAX_TG_DOWNLOAD_BYTES,
+            )
+            if stop_event is not None and stop_event.is_set():
+                return
+            if not dl.get("ok"):
+                err = str(dl.get("error") or "Ошибка скачивания картинки")
+                if status_msg_id:
+                    edit_telegram_message(token, chat_id, int(status_msg_id), f"❌ {err}")
+                return
+
+            upscaler = getattr(self._api, "_upscaler", None)
+            if upscaler is None:
+                if status_msg_id:
+                    edit_telegram_message(token, chat_id, int(status_msg_id), "❌ Сервис апскейла недоступен.")
+                return
+
+            dev = str(job.get("force_device") or "auto").lower()
+            resolved_meta = upscaler.resolve_available_upscale_model(
+                str(job.get("model_id") or "auto"),
+                prefer_onnx=(dev == "cpu"),
+                allow_fallback=(str(job.get("model_id") or "auto") == "auto" or dev == "cpu"),
+            )
+            model_display = resolved_meta["name"] if resolved_meta else str(job.get("model_id") or "auto")
+            scale_mode = str(job.get("scale_mode") or "4x")
+            dev_hint = "CPU" if dev == "cpu" else "GPU/Auto"
+
+            if status_msg_id:
+                edit_telegram_message(
+                    token,
+                    chat_id,
+                    int(status_msg_id),
+                    f"✨ Апскейл {scale_mode} ({model_display}, {dev_hint})...",
+                )
+
+            last_prog_ts = [time.monotonic()]
+
+            def _on_progress(done_t: int, tot_t: int, msg_text: str) -> None:
+                if not status_msg_id or (stop_event is not None and stop_event.is_set()):
+                    return
+                now = time.monotonic()
+                if tot_t > 1 and (now - last_prog_ts[0]) >= 3.5:
+                    last_prog_ts[0] = now
+                    edit_telegram_message(
+                        token,
+                        chat_id,
+                        int(status_msg_id),
+                        f"✨ Апскейл {scale_mode} ({model_display}): {msg_text}...",
+                    )
+
+            up_res = upscaler.upscale_external_file(
+                src_tmp,
+                job_dir,
+                output_stem=str(job.get("stem") or "upscaled"),
+                model_id=str(job.get("model_id") or "auto"),
+                scale_mode=scale_mode,
+                out_format=str(job.get("out_format") or "PNG"),
+                face_restore=str(job.get("face_restore") or "none"),
+                device=dev,
+                seamless=bool(job.get("seamless", False)),
+                max_output_bytes=MAX_DOC_BYTES,
+                cancel_event=stop_event,
+                on_progress=_on_progress,
+            )
+
+            if stop_event is not None and stop_event.is_set():
+                return
+
+            if not up_res.get("ok"):
+                err = str(up_res.get("error") or "Не удалось выполнить апскейл")
+                if status_msg_id:
+                    edit_telegram_message(token, chat_id, int(status_msg_id), f"❌ {err}")
+                return
+
+            out_file = Path(str(up_res["output_path"]))
+            if not out_file.is_file():
+                if status_msg_id:
+                    edit_telegram_message(token, chat_id, int(status_msg_id), "❌ Файл результата не найден")
+                return
+
+            if int(up_res.get("size_bytes") or 0) > MAX_DOC_BYTES:
+                if status_msg_id:
+                    edit_telegram_message(
+                        token,
+                        chat_id,
+                        int(status_msg_id),
+                        f"❌ Результат ({up_res.get('size_label', '')}) превышает лимит Telegram (50 МБ). Попробуй подпись <code>2x</code> или <code>jpg</code>.",
+                        parse_mode="HTML",
+                    )
+                return
+
+            if status_msg_id:
+                edit_telegram_message(
+                    token,
+                    chat_id,
+                    int(status_msg_id),
+                    f"⬆️ Отправляю файл ({up_res.get('size_label', '')})...",
+                )
+
+            uid = uuid.uuid4().hex[:8]
+            with self._lock:
+                if len(self._upscale_cache) >= 30:
+                    self._upscale_cache.popitem(last=False)
+                self._upscale_cache[uid] = {
+                    "file_id": job["file_id"],
+                    "ext": ext,
+                    "stem": job.get("stem") or "upscaled",
+                    "model_id": job.get("model_id") or "auto",
+                    "scale_mode": up_res.get("scale_mode") or scale_mode,
+                    "out_format": job.get("out_format") or "PNG",
+                    "face_restore": job.get("face_restore") or "none",
+                    "seamless": bool(job.get("seamless", False)),
+                }
+
+            eff_scale = str(up_res.get("scale_mode") or scale_mode)
+            alt_scale = "2x" if eff_scale == "4x" else "4x"
+            btn_row: list[dict[str, str]] = [
+                {"text": f"🔍 Сделать {alt_scale}", "callback_data": f"tu:re:{uid}:{alt_scale}"}
+            ]
+            if str(job.get("face_restore") or "none") in ("", "none") and upscaler.list_installed_face_models():
+                btn_row.append({"text": "👤 + Лица", "callback_data": f"tu:face:{uid}"})
+            btn_row.append({"text": "⚙ Апскейл", "callback_data": "m:open_upscale"})
+            kb = {"inline_keyboard": [btn_row]}
+
+            cap_lines = [
+                f"✨ <b>Апскейл {escape_html(eff_scale)}</b> · {escape_html(up_res.get('model_name', ''))}",
+                f"<code>{up_res['src_width']}x{up_res['src_height']} -> {up_res['width']}x{up_res['height']}</code> · {escape_html(up_res.get('size_label', ''))} · {up_res.get('elapsed', 0)}с",
+            ]
+            if int(up_res.get("faces_restored") or 0) > 0:
+                cap_lines.append(f"Восстановлено лиц: {up_res['faces_restored']}")
+            if up_res.get("fallback_note"):
+                cap_lines.append(f"<i>{escape_html(up_res['fallback_note'])}</i>")
+
+            send_res = send_telegram_document(
+                token,
+                chat_id,
+                out_file,
+                caption="\n".join(cap_lines),
+                reply_markup=kb,
+                parse_mode="HTML",
+                reply_to_message_id=job.get("reply_to"),
+            )
+            if send_res.get("ok"):
+                if status_msg_id:
+                    delete_telegram_message(token, chat_id, int(status_msg_id))
+            else:
+                err = str(send_res.get("error") or "Не удалось отправить файл в Telegram")
+                if status_msg_id:
+                    edit_telegram_message(token, chat_id, int(status_msg_id), f"❌ {err}")
+        finally:
+            try:
+                shutil.rmtree(job_dir, ignore_errors=True)
+            except OSError:
+                pass
+
+    def _handle_upscale_callback(
+        self,
+        token: str,
+        chat_id: str,
+        cq_id: str,
+        effective_msg_id: int | None,
+        action: str,
+        parts: list[str],
+    ) -> None:
+        if action in ("tog_en", "cyc_mod", "cyc_sc", "cyc_fmt", "cyc_face", "cyc_ren"):
+            s = self._api.get_settings_snapshot()
+            upscaler = getattr(self._api, "_upscaler", None)
+            if action == "tog_en":
+                nxt = not bool(s.get("tg_upscale_enabled", True))
+                self._api.update_settings({"tg_upscale_enabled": nxt})
+                answer_callback_query(token, cq_id, f"Приём картинок: {'Вкл' if nxt else 'Выкл'}")
+            elif action == "cyc_mod":
+                installed_ids = [m["id"] for m in (upscaler.list_installed_upscale_models() if upscaler else [])]
+                cycle = ["auto"] + installed_ids if installed_ids else ["auto"]
+                cur = str(s.get("tg_upscale_model") or "auto")
+                nxt = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else "auto"
+                self._api.update_settings({"tg_upscale_model": nxt})
+                answer_callback_query(token, cq_id, f"Модель: {TG_UPSCALE_MODEL_LABELS.get(nxt, nxt)}")
+            elif action == "cyc_sc":
+                cur = str(s.get("tg_upscale_scale") or "4x")
+                nxt = "2x" if cur == "4x" else "4x"
+                self._api.update_settings({"tg_upscale_scale": nxt})
+                answer_callback_query(token, cq_id, f"Масштаб: {nxt}")
+            elif action == "cyc_fmt":
+                cur = str(s.get("tg_upscale_format") or "PNG").upper()
+                nxt = (
+                    TG_UPSCALE_FMT_CYCLE[(TG_UPSCALE_FMT_CYCLE.index(cur) + 1) % len(TG_UPSCALE_FMT_CYCLE)]
+                    if cur in TG_UPSCALE_FMT_CYCLE
+                    else "PNG"
+                )
+                self._api.update_settings({"tg_upscale_format": nxt})
+                answer_callback_query(token, cq_id, f"Формат: {nxt}")
+            elif action == "cyc_face":
+                inst_faces = [m["id"] for m in (upscaler.list_installed_face_models() if upscaler else [])]
+                cycle = ["none"] + inst_faces
+                cur = str(s.get("tg_upscale_face_restore") or "none").lower()
+                nxt = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else "none"
+                self._api.update_settings({"tg_upscale_face_restore": nxt})
+                answer_callback_query(token, cq_id, f"Лица: {TG_UPSCALE_FACE_LABELS.get(nxt, nxt)}")
+            else:
+                cur = str(s.get("tg_upscale_during_render") or "ask").lower()
+                nxt = (
+                    TG_UPSCALE_RENDER_CYCLE[
+                        (TG_UPSCALE_RENDER_CYCLE.index(cur) + 1) % len(TG_UPSCALE_RENDER_CYCLE)
+                    ]
+                    if cur in TG_UPSCALE_RENDER_CYCLE
+                    else "ask"
+                )
+                self._api.update_settings({"tg_upscale_during_render": nxt})
+                lbl = {"ask": "Спрашивать", "defer": "После рендера", "cpu": "На CPU"}[nxt]
+                answer_callback_query(token, cq_id, f"При рендере: {lbl}")
+            body, markup = self._render_upscale_screen()
+            self._edit_or_send_panel(token, chat_id, effective_msg_id, body, markup)
+            return
+
+        uid = parts[2] if len(parts) > 2 else ""
+        if action in ("re", "face"):
+            with self._lock:
+                entry = self._upscale_cache.get(uid)
+            if not entry:
+                answer_callback_query(token, cq_id, "Запись устарела в кэше. Отправь картинку заново.", show_alert=True)
+                return
+            new_scale = parts[3] if (action == "re" and len(parts) > 3 and parts[3] in ("2x", "4x")) else entry["scale_mode"]
+            new_face = "auto" if action == "face" else entry["face_restore"]
+            answer_callback_query(
+                token,
+                cq_id,
+                "Перезапускаю с восстановлением лиц..." if action == "face" else f"Делаю апскейл {new_scale}...",
+            )
+            job: dict[str, Any] = {
+                "token": token,
+                "chat_id": chat_id,
+                "reply_to": effective_msg_id,
+                "file_id": entry["file_id"],
+                "ext": entry["ext"],
+                "stem": entry["stem"],
+                "model_id": entry["model_id"],
+                "scale_mode": new_scale,
+                "out_format": entry["out_format"],
+                "face_restore": new_face,
+                "seamless": bool(entry.get("seamless", False)),
+                "force_device": "cpu" if self._api.get_render_status().get("running") else None,
+                "status_msg_id": None,
+            }
+            self._enqueue_upscale_job(job)
+            return
+
+        if action in ("cpu", "def", "drop"):
+            with self._lock:
+                job = self._upscale_pending.pop(uid, None)
+            if not job:
+                answer_callback_query(token, cq_id, "Запрос уже обработан")
+                return
+            if action == "drop":
+                answer_callback_query(token, cq_id, "Отменено")
+                if effective_msg_id:
+                    edit_telegram_message(token, chat_id, effective_msg_id, "❌ Апскейл отменён.")
+                return
+            if action == "def":
+                if not self._api.get_render_status().get("running"):
+                    answer_callback_query(token, cq_id, "Рендер уже завершён, запускаю...")
+                    job["status_msg_id"] = effective_msg_id
+                    if effective_msg_id:
+                        edit_telegram_message(token, chat_id, effective_msg_id, "⬇️ Скачиваю картинку...")
+                    self._enqueue_upscale_job(job)
+                    return
+                with self._lock:
+                    if len(self._upscale_deferred) >= 20:
+                        answer_callback_query(
+                            token,
+                            cq_id,
+                            "Очередь отложенного апскейла переполнена (макс. 20)",
+                            show_alert=True,
+                        )
+                        return
+                    self._upscale_deferred.append(job)
+                    pos = len(self._upscale_deferred)
+                if not self._api.get_render_status().get("running"):
+                    answer_callback_query(token, cq_id, "Рендер завершился, запускаю...")
+                    self.on_render_finished()
+                    return
+                answer_callback_query(token, cq_id, "Отложено до конца рендера")
+                if effective_msg_id:
+                    edit_telegram_message(
+                        token,
+                        chat_id,
+                        effective_msg_id,
+                        f"⏳ Апскейл отложен (#{pos}) до завершения рендера.",
+                    )
+                return
+            # action == "cpu"
+            answer_callback_query(token, cq_id, "Запускаю на CPU (ONNX)...")
+            job["force_device"] = "cpu"
+            job["status_msg_id"] = effective_msg_id
+            if effective_msg_id:
+                edit_telegram_message(token, chat_id, effective_msg_id, "⬇️ Скачиваю картинку (CPU)...")
+            self._enqueue_upscale_job(job)
             return

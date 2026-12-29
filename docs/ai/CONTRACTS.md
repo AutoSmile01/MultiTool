@@ -1,38 +1,40 @@
 # Контракты и протоколы MultiTool
 
-Полный справочник всех интерфейсов между подсистемами: pywebview JS-API (`JSBridgeFacade`), шина событий, протокол Blender, Telegram-бот, Mini App HTTP API и локальный медиа-сервер Viewer/Converter.
+Полный справочник всех интерфейсов между подсистемами: pywebview JS-API (`JSBridgeFacade`), шина событий, протокол Blender, Telegram-бот и локальный медиа-сервер Viewer/Converter.
 
 ## 1. JS-API (`window.pywebview.api` -> `JSBridgeFacade` в `app/api.py`)
 
 `pywebview` получает не сам `MultiToolAPI`, а объект `api.js_facade` (`JSBridgeFacade`), который публикует строго методы из белого списка `_JS_EXPOSED_METHODS`. Внутренние методы координации (`bind_window`, `bind_tray`, `shutdown`, `schedule_pc_shutdown_action`, `put_pc_to_sleep_action` и др.) недоступны из JS.
 
 ### Общие, настройки, темы и шрифты
-- `get_initial_state()` -> полный снэпшот для главного окна (`settings`, `projects`, `history` compact, `stats`, `themes`, `fonts`, `blender_installations`, `render_status`, `shutdown_scheduled`, `shutdown_kind`, `telegram_bot_status`, `miniapp_status`, `hardware`, `viewer_server`, `bg_model_status`, `paths`).
+- `get_initial_state()` -> полный снэпшот для главного окна (`settings`, `projects`, `history` compact, `stats`, `themes`, `fonts`, `blender_installations`, `render_status`, `shutdown_scheduled`, `shutdown_kind`, `telegram_bot_status`, `hardware`, `viewer_server`, `bg_model_status`, `paths`).
 - `get_settings_initial_state()` -> облегчённый снэпшот для окна `#settings` (с `devices`, `models`, без `projects`/`history`).
-- `update_settings(patch)` -> валидирует через `sanitize_settings_patch`, синхронизирует `mic_device_name`, автозагрузку реестра, `HotkeyManager`, Telegram/Mini App (включая Named Cloudflare Tunnel), шлёт `settings_updated` (`target="all"`).
+- `update_settings(patch)` -> валидирует через `sanitize_settings_patch`, синхронизирует `mic_device_name`, автозагрузку реестра, `HotkeyManager`, Telegram-бота, шлёт `settings_updated` (`target="all"`).
 - `reset_settings(scope="all"|"appearance")`, `reset_window_size()`, `open_folder(target_or_key)`.
 - `open_settings_window(initial_tab="")`, `close_settings_window()`.
 - `get_themes()`, `reload_themes()`, `import_theme()`.
 - `get_fonts()`, `upload_font()`, `delete_font(filename)`.
 - `copy_to_clipboard(text)` -> Win32 `CF_UNICODETEXT`.
+- `get_all_stats()`, `reset_stats()` -> агрегированная статистика по всем 5 инструментам (`data/stats.json` + история расшифровок).
+- `schedule_pc_power(action, delay_sec)`, `get_power_state()`, `cancel_pc_shutdown()` -> глобальный таймер питания ПК (`shutdown` / `restart` / `sleep`, до 24 часов).
 
 ### Инструмент 1: Blender Рендер
 - `refresh_blender_installations()`, `pick_blender_exe()`.
 - `pick_output_base_dir()`, `reset_output_base_dir()`, `pick_scene_output_dir(current_dir="")`.
 - `pick_blend_file()`, `load_blend_project(blend_path)` (асинхронно, возвращает `{ok: True, loading: True}`).
-- `save_project_scenes(blend_path, scenes, notify_ui=False)`, `delete_recent_project(blend_path)`, `apply_base_folder_to_scenes(blend_path, scenes)`.
+- `save_project_scenes(blend_path, scenes, notify_ui=False)`, `delete_recent_project(blend_path)`, `clear_recent_projects()`, `apply_base_folder_to_scenes(blend_path, scenes)`.
 - `start_render(blend_path, scenes, render_overrides)`, `toggle_pause()`, `stop_render()`, `get_render_status()`.
 - `check_scene_frames(output_dir, frame_start, frame_end, frame_step=1, scene_name="")`.
 - `render_specific_frames(blend_path, scene_data, frames_list, render_overrides=None)`.
 - `cancel_pc_shutdown()`.
-- Telegram из настроек: `pick_telegram_projects_dir()`, `clear_telegram_projects_dir()`, `telegram_detect_chat_id(token)`, `telegram_send_test(token, chat_id)`, `restart_miniapp_tunnel()`, `get_miniapp_status()`, `get_telegram_bot_status()`.
+- Telegram из настроек: `pick_telegram_projects_dir()`, `clear_telegram_projects_dir()`, `telegram_detect_chat_id(token)`, `telegram_send_test(token, chat_id)`, `get_telegram_bot_status()`.
 
 ### Инструмент 2: Аудио в текст
 - `list_devices()`, `apply_replacements_to_open_text()`, `apply_replacements_to_item(item_id, text_override=None)`.
 - `pick_save_dir()`, `reset_save_dir()`, `clear_temp_recordings()`.
 - `start_recording(append_to_id=None)`, `pause_recording()`, `cancel_recording()`, `get_recording_status()`, `stop_recording_and_transcribe(from_hotkey=False)`.
 - `pick_media_file()`, `transcribe_file_path(file_path)`, `cancel_transcription()`.
-- `get_history_item(item_id)` (при наличии sidecar `data/history/<id>.json` подгружает сегменты), `update_transcript(item_id, text=None, title=None)`, `rename_speaker(item_id, speaker_id, new_name)`, `delete_history_item(item_id)`.
+- `get_history_item(item_id)` (при наличии sidecar `data/history/<id>.json` подгружает сегменты), `update_transcript(item_id, text=None, title=None)`, `rename_speaker(item_id, speaker_id, new_name)`, `delete_history_item(item_id)`, `clear_history()`.
 - `save_to_default_folder(item_id, fmt="txt", include_timestamps=None)`, `export_transcript(item_id, fmt="txt", include_timestamps=None)`.
 
 ### Инструмент 3: Просмотр (Viewer)
@@ -59,11 +61,11 @@
 ## 2. Новые ключи настроек (`DEFAULT_SETTINGS` в `app/config.py`)
 
 Все ключи проходят валидацию через `sanitize_settings_patch` (`app/render_domain.py`):
+- `tab_order`: `list[str]` (пользовательский порядок вкладок инструментов слева направо; автоматически подхватывает будущие вкладки).
 - `converter_favorite_presets`: `list[str]` (до 64 ID закреплённых пресетов конвертера).
-- `cloudflare_tunnel_token`: `str` (токен Cloudflare Named Tunnel, передаётся в `cloudflared` через env `TUNNEL_TOKEN`).
-- `cloudflare_tunnel_url`: `str` (`https://...` публичный URL Named Tunnel).
 - Диктовка в курсор (F-01): `dictation_enabled`, `dictation_hotkey`, `dictation_sound_feedback`, `dictation_restore_clipboard`, `dictation_trailing_space`, `dictation_save_to_history`, `dictation_hud_position` (`bottom|top|hidden`).
 - Карманный Whisper в Telegram (F-02): `tg_whisper_enabled`, `tg_whisper_diarize`, `tg_whisper_save_history`, `tg_whisper_reply_mode` (`text|text_and_txt|srt`), `tg_whisper_during_render` (`cpu|ask|defer`).
+- Апскейл картинок в Telegram: `tg_upscale_enabled`, `tg_upscale_model` (`auto|kandinsky_sr2_w4a8|4x_ultrasharp|realesrgan_x4_anime`), `tg_upscale_scale` (`2x|4x`), `tg_upscale_format` (`PNG|JPEG|WEBP`), `tg_upscale_face_restore` (`none|codeformer|gfpgan_v14`), `tg_upscale_during_render` (`ask|cpu|defer`).
 
 ## 3. Шина событий Backend -> Frontend (`window.__onBackendEvent`)
 
@@ -80,7 +82,6 @@
 | `hotkey_error` | `all` | `api.py` | `app.js` | `{error}` |
 | `settings_focus_tab` | `settings` | `api.py` | `app.js` | `{tab}` |
 | `telegram_bot_status` | `all` | `api.py`, `telegram_bot.py` | `app.js` | `{running, connected, last_error}` |
-| `miniapp_status` | `all` | `api.py` | `app.js` | `{status, url, message, error, has_binary, mode?, local_port?}` |
 | `shutdown_state_changed` | `all` | `render_service.py` | `app.js` -> `render.js` | `{scheduled, kind?, delay_sec?}` |
 | `stats_updated` | `settings` | `transcriber_service.py` | `app.js` | `{stats}` |
 | `switch_tool` | `main` | `api.py` (DnD) | `app.js` | `{tool}` |
@@ -127,19 +128,12 @@
 - **Структурированный вывод (`@@RQ@@<json>`):** `scene_start` (включая `media_type`), `frame_start`, `frame_done`, `paused`, `resumed`, `stopped`, `scene_done`, `error`.
 - **Парсинг stdout:** `Sample (\d+)/(\d+)`, `Fra:(-?\d+)`, `Remaining:\s*([0-9:.]+)`, `Time:\s*(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)`, `Saved:\s*'(.+)'$`, `Append frame (-?\d+)`.
 
-## 5. Telegram Remote Bot (`app/telegram_bot.py`) и Mini App (`app/webapp_server.py`)
+## 5. Telegram Remote Bot (`app/telegram_bot.py`)
 
 - Доступ: строго один `chat_id` из `settings.json`; сообщения старше 600 сек игнорируются; UNC-пути блокируются до обращения к ФС; ручные кадры ограничиваются `[-1_000_000, 1_000_000]`.
-- `getUpdates` выполняется через `http.client.HTTPSConnection`, прерывается мгновенно при `stop()`. При HTTP 429 бот выдерживает `retry_after`.
+- `getUpdates` выполняется через `http.client.HTTPSConnection`, прерывается мгновенно при `stop()`. При HTTP 429 бот выдерживает `retry_after`. При успешной регистрации команд через `setMyCommands` также сбрасывает кнопку меню чата на `{"type": "commands"}`.
 - `send_latest_preview` запускается в фоновом потоке; `send_telegram_photo` используется только для `.png/.jpg/.jpeg/.webp` с fallback на `send_telegram_document`.
-- **Mini App Server (`127.0.0.1:<random_port>`):**
-  - Публичные: `GET /`, `/index.html`, `/health` (и `HEAD`).
-  - Защищённые (`/api/*`, заголовок `X-Telegram-Init-Data`, `validate_telegram_init_data` проверяет ASCII `hash` и HMAC-SHA256):
-    - `GET /api/state` -> включает `shutdown_kind` и `latest_preview.preview_key`.
-    - `GET /api/browse?path=...`
-    - `GET /api/preview` -> потоковая отдача с отслеживанием `headers_sent` (лимит 120 МБ); файлы `.exr/.hdr/.tif/.tiff/.tga/.dds/.psd` транскодируются в PNG (`max_side=1920`).
-    - `POST /api/render/{start|pause|stop}`, `/api/project/{load|reload}`, `/api/scenes/update`, `/api/settings/update`, `/api/preview/send_chat`, `/api/power`.
-- **Cloudflare Tunnel (`app/tunnel.py`):** поддерживает Quick Tunnel (`trycloudflare.com`, backoff при HTTP 429: 120/300/600/900 сек) и Named Tunnel (`cloudflared tunnel run` с `TUNNEL_TOKEN` в env).
+- Приём картинок в чате (фото и image-документы до 20 МБ): очередь `MultiTool-TgUpscaleQueue`, подписи `2x/4x/kandinsky/ultra/art/png/jpg/webp/face/seamless`, результат всегда отправляется файлом (`send_telegram_document`, с авто-перекодировкой в JPEG/WebP при превышении 49 МБ), команды `/upscale` и `/show` (показ окна MultiTool на ПК).
 
 ## 6. Локальный HTTP-сервер Viewer / Converter (`app/services/viewer_service.py`)
 

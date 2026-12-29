@@ -203,12 +203,16 @@ class FaceRestorer:
         with self._lock:
             if self._det_session is not None and self._det_dev == resolved_dev:
                 return self._det_session
+            old = self._det_session
             self._det_session = None
             self._det_dev = None
-        sess, dev = self._create_session(det_path, providers, resolved_dev)
+        if old is not None:
+            del old
+            gc.collect()
+        sess, _actual_dev = self._create_session(det_path, providers, resolved_dev)
         with self._lock:
             self._det_session = sess
-            self._det_dev = dev
+            self._det_dev = resolved_dev
         return sess
 
     def _ensure_restorer(self, model_id: str, providers: list[str], resolved_dev: str) -> Any:
@@ -228,10 +232,10 @@ class FaceRestorer:
         if old is not None:
             del old
             gc.collect()
-        sess, dev = self._create_session(model_path, providers, resolved_dev)
+        sess, _actual_dev = self._create_session(model_path, providers, resolved_dev)
         with self._lock:
             self._face_session = sess
-            self._face_key = (model_id, dev)
+            self._face_key = key
         return sess
 
     def detect_faces(
@@ -353,7 +357,8 @@ class FaceRestorer:
         w_val = max(0.0, min(1.0, float(fidelity)))
         weight_arr = np.array(w_val, dtype=np.float64)
 
-        out_arr = np.asarray(dst_rgb, dtype=np.float32) / 255.0
+        # Keep full output image in uint8 and convert only tight face ROIs to float32 (~16x less RAM on 4K->16K)
+        out_u8 = np.array(dst_rgb, dtype=np.uint8, copy=True)
         scale_x = float(dst_w) / float(max(1, src_w))
         scale_y = float(dst_h) / float(max(1, src_h))
         inv_scale = np.array(
@@ -427,10 +432,10 @@ class FaceRestorer:
             warped_mask = self._soft_mask_512.transform((roi_w, roi_h), Image.Transform.AFFINE, coeffs, resample=Image.Resampling.BILINEAR)
 
             mask_f = ((np.asarray(warped_mask, dtype=np.float32) / 255.0) * eff_strength)[:, :, None]
-            face_f = np.asarray(warped_face, dtype=np.float32) / 255.0
-            roi_bg = out_arr[y0:y1, x0:x1, :]
-            out_arr[y0:y1, x0:x1, :] = roi_bg * (1.0 - mask_f) + face_f * mask_f
+            face_f = np.asarray(warped_face, dtype=np.float32)
+            roi_bg_f = out_u8[y0:y1, x0:x1, :].astype(np.float32)
+            blended_roi = roi_bg_f * (1.0 - mask_f) + face_f * mask_f
+            out_u8[y0:y1, x0:x1, :] = np.clip(np.rint(blended_roi), 0.0, 255.0).astype(np.uint8)
             restored_count += 1
 
-        out_u8 = np.clip(np.rint(out_arr * 255.0), 0, 255).astype(np.uint8)
         return Image.fromarray(out_u8, mode="RGB"), restored_count

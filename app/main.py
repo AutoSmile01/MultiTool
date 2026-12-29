@@ -13,7 +13,6 @@ from app.transcriber import register_cuda_dlls
 register_cuda_dlls()
 
 import webview
-from webview.dom import DOMEventHandler
 
 from app.api import MultiToolAPI
 from app.config import DATA_DIR, ensure_directories, load_settings
@@ -34,40 +33,123 @@ from app.window_utils import (
 WEB_DIR = APP_DIR / "web"
 
 
-def _bind_drag_and_drop(window: webview.Window, api: MultiToolAPI, bound_flag: list[bool]) -> None:
-    if bound_flag[0]:
-        return
-    bound_flag[0] = True
-
-    def on_dragover(e: dict) -> None:
-        pass
-
-    def on_drop(e: dict) -> None:
-        files = (e.get("dataTransfer") or {}).get("files") or []
-        paths = [
-            str(f.get("pywebviewFullPath"))
-            for f in files
-            if f.get("pywebviewFullPath")
-        ]
-        if paths:
-            api.handle_dropped_paths(paths)
-
+def _extract_webview2_drop_paths(additional_objects: object) -> list[str]:
+    """Extract filesystem paths from WebView2 CoreWebView2File AdditionalObjects."""
+    if additional_objects is None:
+        return []
+    paths: list[str] = []
+    seen: set[str] = set()
     try:
-        window.dom.document.events.dragover += DOMEventHandler(
-            on_dragover, prevent_default=True, stop_propagation=False
-        )
+        items = list(additional_objects)  # type: ignore[arg-type]
+    except Exception:
+        return []
+    for obj in items:
+        raw_path = getattr(obj, "Path", None)
+        if not raw_path:
+            continue
+        p_str = str(raw_path).strip()
+        if p_str and p_str not in seen:
+            seen.add(p_str)
+            paths.append(p_str)
+    return paths
+
+
+def _bind_drag_and_drop(
+    window: webview.Window,
+    api: MultiToolAPI,
+    bound_state: dict[str, object],
+) -> None:
+    """Bind zero-overhead native WebView2 file drop without pywebview DOM serialization.
+
+    pywebview's `window.dom.document.events.dragover/drop` runs `domJSON.toJSON(document)`
+    synchronously on every dragover tick (60-120 Hz), serializing the entire 2200-line
+    DOM into multi-megabyte JSON and freezing WebView2/WinForms solid.
+    Instead, JS sends `window.chrome.webview.postMessageWithAdditionalObjects('FilesDropped', files)`
+    on `drop` only; pywebview ignores `'FilesDropped'` when `_dnd_state['num_listeners'] == 0`,
+    while our native `WebMessageReceived` listener extracts `CoreWebView2File.Path` directly
+    and dispatches `api.handle_dropped_paths(paths)` on a daemon thread.
+    """
+    if bound_state.get("bound"):
+        return
+
+    native = getattr(window, "native", None)
+    wv = getattr(native, "webview", None) if native is not None else None
+    if wv is not None and hasattr(wv, "WebMessageReceived"):
+        def _on_web_message(_sender: object, args: object) -> None:
+            if bound_state.get("closed"):
+                return
+            try:
+                msg_json = args.get_WebMessageAsJson()  # type: ignore[attr-defined]
+            except Exception:
+                return
+            if msg_json != '"FilesDropped"':
+                return
+            try:
+                additional = args.get_AdditionalObjects()  # type: ignore[attr-defined]
+            except Exception:
+                return
+            paths = _extract_webview2_drop_paths(additional)
+            if not paths:
+                return
+            threading.Thread(
+                target=api.handle_dropped_paths,
+                args=(paths,),
+                daemon=True,
+                name="MultiTool-DropHandler",
+            ).start()
+
+        try:
+            wv.WebMessageReceived += _on_web_message
+            bound_state["bound"] = True
+            bound_state["webview"] = wv
+            bound_state["handler"] = _on_web_message
+            return
+        except Exception:
+            pass
+
+    # Non-EdgeChromium fallback: bind ONLY `drop` (never `dragover`)
+    try:
+        from webview.dom import DOMEventHandler
+
+        def on_drop(e: dict) -> None:
+            if bound_state.get("closed"):
+                return
+            files = (e.get("dataTransfer") or {}).get("files") or []
+            paths = [
+                str(f.get("pywebviewFullPath"))
+                for f in files
+                if f.get("pywebviewFullPath")
+            ]
+            if paths:
+                api.handle_dropped_paths(paths)
+
         window.dom.document.events.drop += DOMEventHandler(
             on_drop, prevent_default=True, stop_propagation=False
         )
+        bound_state["bound"] = True
     except Exception:
-        bound_flag[0] = False
+        bound_state["bound"] = False
+
+
+def _unbind_drag_and_drop(bound_state: dict[str, object]) -> None:
+    bound_state["closed"] = True
+    wv = bound_state.get("webview")
+    handler = bound_state.get("handler")
+    if wv is not None and handler is not None:
+        try:
+            wv.WebMessageReceived -= handler
+        except Exception:
+            pass
+    bound_state["webview"] = None
+    bound_state["handler"] = None
 
 
 def main() -> None:
     set_windows_app_id()
     ensure_directories()
     cli_args = {a.strip().lower() for a in sys.argv[1:]}
-    launched_minimized = ("--minimized" in cli_args) or ("--autostart" in cli_args)
+    launched_from_autostart = ("--autostart" in cli_args) or ("--minimized" in cli_args)
+    launched_minimized = "--minimized" in cli_args
 
     instance_guard = SingleInstanceGuard()
     if not instance_guard.acquire():
@@ -93,9 +175,14 @@ def main() -> None:
         instance_guard.start_listener(show_main_window)
 
         startup_settings = load_settings(detect_blender=True)
-        start_hidden = launched_minimized and bool(startup_settings.get("start_minimized_to_tray", True))
+        start_hidden = launched_minimized and bool(startup_settings.get("start_minimized_to_tray", False))
 
-        api = MultiToolAPI(started_minimized=launched_minimized, initial_settings=startup_settings)
+        api = MultiToolAPI(
+            started_minimized=start_hidden,
+            started_from_autostart=launched_from_autostart,
+            initial_settings=startup_settings,
+        )
+        api.bind_show_window_callback(show_main_window)
         index_url = (WEB_DIR / "index.html").resolve().as_uri()
         api.set_web_url(index_url)
 
@@ -116,7 +203,7 @@ def main() -> None:
 
         force_exit = threading.Event()
         tray_balloon_shown = [False]
-        dnd_bound = [False]
+        dnd_state: dict[str, object] = {"bound": False, "closed": False}
 
         def exit_application() -> None:
             force_exit.set()
@@ -164,9 +251,9 @@ def main() -> None:
                 tray.attach(window)
             if api is not None:
                 api.mark_window_ready(window)
-                _bind_drag_and_drop(window, api, dnd_bound)
+                _bind_drag_and_drop(window, api, dnd_state)
             window_ready.set()
-            if pending_show.is_set():
+            if pending_show.is_set() or (launched_from_autostart and not start_hidden):
                 pending_show.clear()
                 bring_window_to_front(window)
 
@@ -207,6 +294,7 @@ def main() -> None:
 
         def on_closed() -> None:
             window_ready.clear()
+            _unbind_drag_and_drop(dnd_state)
             if api is not None:
                 api.mark_window_closed(window)
             if tray is not None:
